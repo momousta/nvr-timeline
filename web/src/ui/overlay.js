@@ -1,8 +1,9 @@
 /**
- * One camera, over the page with all of them.
+ * One camera, over the page with all of them, or over whatever page of a dashboard is open.
  *
- *   nvrTimeline.open("ch0", { t, event, live, answer, test, ask })
- *   nvrTimeline.close()
+ *   open("ch0", { t, event, live, answer, test, ask })
+ *   openLink("/dashboard/front-right?t=...")     (link.js: the links of the user's own messages)
+ *   close()
  *
  * Back (the phone's button or gesture) closes it.
  */
@@ -11,7 +12,9 @@ import { LitElement, css, html, nothing } from "lit";
 import { Signal, currentHass } from "../core/ha.js";
 import { house } from "../core/house.js";
 import { layerOpen, tooEarly } from "../core/layer.js";
+import { parseLink, resolveLink } from "../core/link.js";
 import { Playhead } from "../core/playhead.js";
+import { openAlerts } from "./alerts.js";
 import "./camera.js";
 
 /** The moment, shared by the grid and the camera opened from it. */
@@ -40,29 +43,42 @@ export class HcOverlay extends LitElement {
     }, 300);
     this._onPop = (e) => e.state?.homeCameras !== this._entry && this.remove();
     this._onKey = (e) => this._key(e);
+    this._path = location.pathname;
+    // Home Assistant went to another page (a message was tapped): that page decides what to show.
+    this._onGo = () => location.pathname !== this._path && this.remove();
     window.addEventListener("popstate", this._onPop);
+    window.addEventListener("location-changed", this._onGo);
     window.addEventListener("keydown", this._onKey, true);
-    // The history entry that Back leaves to close this: a new one, or the one a reload left us on.
-    const state = { ...history.state, homeCameras: (this._entry = Date.now()) };
-    if (history.state?.homeCameras) history.replaceState(state, "");
-    else history.pushState(state, "");
+    this.claim();
     this._before = document.activeElement;
+  }
+
+  /** The history entry that Back leaves to close this: a new one, or the one a reload or a link to this page left us on. */
+  claim() {
+    const state = { ...history.state, homeCameras: (this._entry = Date.now()) };
+    if (history.state?.homeCameras || this._claimed) history.replaceState(state, "");
+    else history.pushState(state, "");
+    this._claimed = true;
   }
 
   disconnectedCallback() {
     super.disconnectedCallback();
     clearInterval(this._watch);
     window.removeEventListener("popstate", this._onPop);
+    window.removeEventListener("location-changed", this._onGo);
     window.removeEventListener("keydown", this._onKey, true);
     if (current === this) current = null;
     covered.emit();
     this._before?.focus?.({ preventScroll: true });
   }
 
-  /** What is open, for a reload: Home Assistant reloads its page by itself after an update. */
+  /** What is open, for a reload: Home Assistant reloads its page by itself after an update, also in the middle of a talk. */
   _remember() {
+    const view = this.renderRoot.querySelector("hc-camera");
+    if (!view) return;
     const head = playhead();
-    const now = JSON.stringify({ entry: this._entry, camera: this.camera, t: head.live ? 0 : Math.round(head.t) });
+    const answer = !!view.answer && !view.test;
+    const now = JSON.stringify({ entry: this._entry, camera: this.camera, t: head.live ? 0 : Math.round(head.t), answer, at: answer ? Math.floor(Date.now() / 5000) * 5000 : 0 });
     if (now !== this._kept) sessionStorage.setItem(KEPT, (this._kept = now));
   }
 
@@ -106,11 +122,15 @@ export class HcOverlay extends LitElement {
 }
 customElements.get("hc-overlay") || customElements.define("hc-overlay", HcOverlay);
 
-/** What was open on this history entry when the page was reloaded: { camera, t (ms; 0: live) } or null. */
+/**
+ * What was open on this history entry when the page was reloaded, as a link's parts (core/link.js), or null. A talk goes on only when
+ * the reload came in the middle of it: never a microphone out of the blue.
+ */
 export function kept(entry) {
   try {
     const v = JSON.parse(sessionStorage.getItem(KEPT));
-    return entry && v.entry === entry ? v : null;
+    if (!entry || v.entry !== entry) return null;
+    return { camera: v.camera, link: v.answer && Date.now() - v.at < 30e3 ? { answer: true } : v.t ? { t: v.t } : {} };
   } catch {
     return null;
   }
@@ -122,16 +142,21 @@ let opening = 0;
 export const covered = new Signal();
 
 /** Open a camera over the page. `t`: ms, `live`: now, or neither for the moment the page is at. `answer`: somebody rang there (`test`: only as a try). `ask`: "siren", to
- * begin with that question. */
-export async function open(id, { t, event, live = false, answer = false, test = false, ask = "" } = {}) {
+ * begin with that question. `link`: what a link says (core/link.js), instead of all that. */
+export async function open(id, { t, event, live = false, answer = false, test = false, ask = "", link } = {}) {
   const h = house();
   const leave = h.use();
   opening++;
   try {
     await h.ready;
-    const cam = h.byId.get(id);
+    const cam = h.camera(id);
     if (!cam) throw new Error(`No camera called ${id}`);
     const head = playhead();
+    if (link) {
+      ({ t, event } = await resolveLink(h, cam, link));
+      answer = !!link.answer;
+      live = !t && !event;
+    }
     if (live || answer) head.goLive();
     else if (event) head.go(event.t);
     else if (t) head.go(t);
@@ -145,17 +170,26 @@ export async function open(id, { t, event, live = false, answer = false, test = 
       document.body.appendChild(el);
       covered.emit();
     } else {
+      if (link) el.claim();
       const view = el.renderRoot.querySelector("hc-camera");
       view?.uncover();
       if (event) view?.openEvent(event);
       if (answer) el.updateComplete.then(() => view?.pickUp()); // (it knows its camera then)
     }
+    if (link?.alerts) openAlerts({ focus: cam.id });
+    if (link?.full) el.updateComplete.then(() => el.renderRoot.querySelector("hc-camera")?.toggleFull());
     if (ask) el.updateComplete.then(() => (el.renderRoot.querySelector("hc-camera")._ask = cam[ask] ? ask : ""));
     return el;
   } finally {
     opening--;
     leave();
   }
+}
+
+/** What a message's link says, over the page we are on: Back returns to it. */
+export function openLink(url) {
+  const u = new URL(url, location.href);
+  return open(u.pathname.split("/").pop(), { link: parseLink(u.search) || {} });
 }
 
 export const close = () => current?.close();

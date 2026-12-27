@@ -12,18 +12,19 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
 import av
-from PIL import Image
+from PIL import Image, ImageOps
 
 import clip
 from apart import apart
 from bell import rang
-from discover import cell_for
+from discover import Camera, cell_for
 from events import NAME, Events
 from home import Home, HomeError
 from settings import Settings
@@ -206,7 +207,20 @@ class Keeper:
 
     def video(self, cam: str, name: str) -> Path | None:
         m = NAME.fullmatch(name)
-        return self.path(cam, m[1], int(m[2])) if m and cam in self.events.also else None
+        return self.path(cam, m[1], int(m[2])) if m and (cam in self.events.also or re.fullmatch(r"[a-z0-9_]{1,40}", cam)) else None
+
+    async def add_view(self, cam: Camera, made: Path, start: float, seconds: float) -> None:
+        """A live view of a camera with a stream of its own (views.py), recorded."""
+        at = int(start)
+        pictures = [(s, ImageOps.fit(image, cam.cell)) for s, image in await asyncio.to_thread(self._file, made, self.path(cam.id, "live", at))]
+        for s, image in pictures:
+            await asyncio.to_thread(self.timeline.store.put, cam.id, start + s, image)
+        await asyncio.to_thread(self.events.put_picture, cam.id, "live", at, _jpeg(pictures[0][1], cam.cell))
+        await self.events.add(cam.id, at, "live", round(seconds, 1), round(start - at, 1))
+        await self._make_room()
+
+    def viewed(self, cam: Camera, made: Path, start: float, seconds: float) -> None:
+        self._go(self.add_view(cam, made, start, seconds))
 
     async def _make_room(self) -> None:
         """When there are too many videos, what somebody only watched goes first, then the oldest. What happened stays in the list,

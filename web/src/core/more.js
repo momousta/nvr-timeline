@@ -57,7 +57,7 @@ export async function describeOther(hass, id, kept) {
   const ring = hass.devices?.[hass.entities?.[id]?.device_id]?.manufacturer === "Ring";
   const bell = find("event", (a) => a.device_class === "doorbell");
   return {
-    id, name: nameOf(hass, id), other: true, online: hass.states[id].state !== "unavailable", hidden: false, rotate: 0,
+    id, name: nameOf(hass, id), other: true, film: true, online: hass.states[id].state !== "unavailable", hidden: false, rotate: 0,
     wide: shape[0] / shape[1] >= WIDE, cells: kept?.cells || { 2: shape }, past: !!kept, live: id, hd: "", talk: !!(await ability(hass, id)).two_way_audio,
     light: find("light"), detect: bell ? { visitor: bell } : {},
     siren: find("siren", (a) => ring || a.supported_features & DURATION), // only one that ends by itself (Ring's: after half a minute)

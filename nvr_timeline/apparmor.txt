@@ -30,6 +30,9 @@ profile nvr_timeline flags=(attach_disconnected,mediate_deleted) {
   /data/.settings.json.*.tmp rw,
   /data/timeline/{,**} rwk,
 
-  # Of Home Assistant's folders only this one: the pictures of its messages to the phones.
+  # Of Home Assistant's folders only these: the pictures of its messages to the phones, and, only to read them, what the user's own
+  # automations save (app/files.py).
   /media/nvr_timeline/{,**} rwk,
+  /media/snapshots/ r,
+  /media/snapshots/** r,
 }

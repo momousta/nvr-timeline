@@ -333,9 +333,9 @@ export class Frames {
 
 }
 
-/** Draw a cut picture into a box: `cover` fills it (cropped), else it fits inside. */
-export function drawCut(ctx, p, x, y, w, h, cover = false) {
-  const s = (cover ? Math.max : Math.min)(w / p.sw, h / p.sh);
+/** Draw a cut picture into a box: `cover` fills it (cropped, and `trim` of it more on every side), else it fits inside. */
+export function drawCut(ctx, p, x, y, w, h, cover = false, trim = 0) {
+  const s = cover ? Math.max(w / p.sw, h / p.sh) / (1 - 2 * trim) : Math.min(w / p.sw, h / p.sh);
   if (cover) {
     const sw = w / s;
     const sh = h / s;

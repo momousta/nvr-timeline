@@ -4,7 +4,7 @@ ARG BUILD_ARCH=amd64
 ARG BUILD_VERSION=dev
 ENV NT_VERSION=${BUILD_VERSION}
 
-RUN apk upgrade --no-cache && apk add --no-cache tzdata && pip install --no-cache-dir --upgrade pip
+RUN apk upgrade --no-cache && apk add --no-cache font-dejavu tzdata && pip install --no-cache-dir --upgrade pip
 COPY requirements.txt /opt/nvr_timeline/requirements.txt
 RUN pip install --no-cache-dir -r /opt/nvr_timeline/requirements.txt
 

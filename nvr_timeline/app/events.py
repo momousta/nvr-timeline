@@ -7,6 +7,8 @@ are hundreds a day.
 
 Cameras without a recorder have theirs here too (keeper.py): what happened, and the video of it, if there is one.
 
+When the user's own automations save what happened (files.py), that is the list, and the recorder isn't asked.
+
 On disk: e/<UTC day>.json and t/<UTC day>/<camera>_<kind>_<start>.jpg.
 """
 
@@ -27,6 +29,7 @@ from typing import Callable
 
 from baichuan import BcClient, BcError
 from discover import Camera
+from files import Files
 from past import CODEC, KeyReader, Keys
 from reolink import Credentials, NvrClient, NvrError, utc_from_name
 from sheets import DAY, write_atomic
@@ -35,6 +38,7 @@ from taps import KeyDecoder, upright
 _LOGGER = logging.getLogger("nvr_timeline.events")
 KINDS = {"people": "person", "face": "person", "vehicle": "vehicle", "dog_cat": "pet", "visitor": "visitor", "package": "package"}
 TYPES = {"person": "person", "vehicle": "car", "pet": "animal", "visitor": "visitor", "package": "visitor", "motion": "motion", "live": "live"}  # kind -> what the page calls it
+OF_FILES = ("door", "light")  # only in the user's own files
 NAME = re.compile(r"([a-z]+)_(\d{9,11})")
 WATCHED_S = 40  # an open page asks for news every 10 s
 PAUSE_S, QUIET_PAUSE_S, TROUBLE_PAUSE_S = 15, 120, 15
@@ -89,12 +93,12 @@ def read_event(v: ET.Element, offset_s: int) -> list[list]:
 
 
 class Events:
-    """`keep`: days they are kept; `back`: days that are asked for after the first start."""
+    """`keep`: days they are kept; `back`: days that are asked for after the first start; `files`: the user's own list."""
 
-    def __init__(self, root: Path, keep: int, back: int, nvr: NvrClient, credentials: Callable[[], Credentials], reader: KeyReader) -> None:
-        self.root, self.keep, self.back = root, keep, back
+    def __init__(self, root: Path, keep: int, back: int, nvr: NvrClient, credentials: Callable[[], Credentials], reader: KeyReader, files: Files | None = None) -> None:
+        self.root, self.keep, self.back, self.files = root, keep, back, files
         self.nvr, self._credentials, self.reader = nvr, credentials, reader
-        self.works = keep > 0  # turns false when the recorder doesn't know the question
+        self.works = keep > 0 and files is None  # turns false when the recorder doesn't know the question
         self.cams: list[Camera] = []
         self.revs: dict[str, str] = {}
         self.hidden: set[str] = set()  # types nobody here wants to see: chosen on the page, the same on every device
@@ -112,7 +116,7 @@ class Events:
         self._tasks: list[asyncio.Task] = []
 
     async def start(self) -> None:
-        if self.works:
+        if self.keep > 0:
             await asyncio.to_thread(self._load)
             self._tasks = [asyncio.create_task(self._run()), asyncio.create_task(self._draw())]
 
@@ -123,7 +127,7 @@ class Events:
         await self._hang_up()
 
     async def hide(self, types: list[str]) -> None:
-        if not set(types) <= set(TYPES.values()):
+        if not set(types) <= {*TYPES.values(), *OF_FILES}:
             raise ValueError
         self.hidden = set(types)
         self._work.set()
@@ -160,7 +164,17 @@ class Events:
 
     def day(self, day: int) -> dict:
         """camera -> [[start (epoch s), kind, seconds]]"""
-        return {cam: events for cam, events in self._days.get(day, {}).get("cams", {}).items() if events and (cam in self.also or "." not in cam)}
+        kept = self._days.get(day, {}).get("cams", {})
+        if self.files is None:
+            return {cam: events for cam, events in kept.items() if events and (cam in self.also or "." not in cam)}
+        ours = {cam: [e for e in events if e[1] == "live" or cam in self.also] for cam, events in kept.items() if cam in self.also or "." not in cam}
+        theirs = self.files.day(day)
+        return {cam: both for cam in ours.keys() | theirs.keys() if (both := sorted(ours.get(cam, []) + theirs.get(cam, []), key=lambda e: e[0]))}
+
+    def versions(self) -> dict[str, str]:
+        """UTC day -> its list's version."""
+        theirs = self.files.revs if self.files else {}
+        return {d: self.revs.get(d, "") + theirs.get(d, "") for d in self.revs.keys() | theirs.keys()}
 
     # ── cameras without a recorder ──
     async def add(self, cam: str, at: float, kind: str, seconds: float = 0, begins: float = 0) -> None:
@@ -189,6 +203,8 @@ class Events:
 
     def picture(self, cam: str, name: str) -> Path | None:
         """An event's small picture, or None: then it is made next."""
+        if self.files and (small := self.files.picture(cam, name)):
+            return small
         m = NAME.fullmatch(name)
         key = (cam, m[1], int(m[2])) if m else None
         if key in self._have:
@@ -328,7 +344,7 @@ class Events:
         while self._wanted:
             if found := job(self._wanted.popitem()[0]):
                 return found
-        if self.reader.busy():
+        if not self.works or self.reader.busy():
             return None
         for day in sorted(self._days, reverse=True):
             for at, kind, cam in sorted(((e[0], e[1], c) for c, events in self._days[day]["cams"].items() if c in cams for e in events), reverse=True):

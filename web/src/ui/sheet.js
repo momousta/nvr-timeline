@@ -3,6 +3,7 @@
  * content is what stands inside it. A tap beside it, its X, Escape and Back close it: hc-close.
  *
  *   fixed   over the whole window; else over the element it stands in, turned along with it (full screen)
+ *   hash    it was opened by this address (#camera-alerts): that history entry is its own
  */
 import { LitElement, css, html } from "lit";
 import { mdiClose } from "@mdi/js";
@@ -12,7 +13,7 @@ import { icon } from "./icon.js";
 import { look } from "./style.js";
 
 export class HcSheet extends LitElement {
-  static properties = { label: { type: String }, fixed: { type: Boolean, reflect: true }, _up: { type: Boolean, reflect: true, attribute: "up" } };
+  static properties = { label: { type: String }, fixed: { type: Boolean, reflect: true }, hash: { type: String }, _up: { type: Boolean, reflect: true, attribute: "up" } };
 
   static styles = [look, css`
     :host { position: absolute; inset: 0; z-index: 20; display: grid; align-items: end; justify-items: center; container: sheet / size; }
@@ -32,12 +33,14 @@ export class HcSheet extends LitElement {
   constructor() {
     super();
     this.label = "";
+    this.hash = "";
   }
 
   connectedCallback() {
     super.connectedCallback();
     this._since = performance.now();
     this._layer = new Layer({
+      hash: this.hash,
       leaving: () => (this._up = false),
       gone: () => {
         this._up = false;

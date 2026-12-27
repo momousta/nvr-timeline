@@ -2,6 +2,9 @@
  * The cameras' alerts: which cameras are quiet, until when, one by one or all at once; and, under Set up, who is told what.
  * The same sheet everywhere: the bell of the page and of a camera, and "Snooze…" on a message.
  *
+ * Somebody whose own automations send the alerts has timers for that: a camera is quiet while timer.<its id> runs. Then the sheet starts
+ * and stops those, and there is nothing to set up here. A dashboard's bar can only link: #camera-alerts opens the sheet over its page.
+ *
  *   openAlerts({ focus })     focus: a camera's id, to begin with that one
  */
 import { LitElement, css, html, nothing } from "lit";
@@ -9,51 +12,30 @@ import { mdiBell, mdiBellSleep, mdiChevronDown } from "@mdi/js";
 
 import { currentHass } from "../core/ha.js";
 import { house } from "../core/house.js";
-import { TYPES, describe } from "../core/kinds.js";
+import { TYPES } from "../core/kinds.js";
 import { Playhead } from "../core/playhead.js";
+import { LENGTHS, endOf, runTimers, snoozedUntil, tellable, tells } from "../core/snooze.js";
 import { clock } from "../util/time.js";
 import { icon } from "./icon.js";
 import { look } from "./style.js";
 import "./sheet.js";
 import "./stage.js";
 
-const LENGTHS = [
-  { key: "30m", name: "30 min", s: 1800 },
-  { key: "1h", name: "1 h", s: 3600 },
-  { key: "2h", name: "2 h", s: 7200 },
-  { key: "4h", name: "4 h", s: 14400 },
-  { key: "8h", name: "8 h", s: 28800 },
-  { key: "am", name: "Till 7 AM", hour: 7 },
-];
 const KEPT = "nt-snooze-for";
-
-/** The moment (ms) a length that starts now ends. */
-export function endOf(length, now = Date.now()) {
-  if (length.s) return now + length.s * 1000;
-  const d = new Date(now);
-  d.setHours(length.hour, 0, 0, 0);
-  if (d.getTime() <= now) d.setDate(d.getDate() + 1);
-  return d.getTime();
-}
-
-/** What can be told of a camera: types. */
-export const tellable = (h, c) => (c.other ? (h.moves.includes(c.id) ? ["motion"] : []) : ["person", "car", "animal"].filter((t) => Object.keys(c.detect).some((k) => k !== "motion" && describe(k).type === t)));
-
-/** Its alerts come: something of it is told, to somebody. */
-export const tells = (h, c) => !!h.alerts[c.id]?.length && h.phones.some((p) => p.on);
-
-const snoozedUntil = (h, id) => (h.snoozed[id] > Date.now() ? h.snoozed[id] : 0);
+export const HASH = "#camera-alerts";
+const SETTLE_MS = 4000; // Home Assistant's answer comes well within this
 
 /** The bell of the page (every camera) or of one of them. */
 export function bell(h, hass, { camera, cls }) {
   const cams = (camera ? [camera] : h.cameras).filter((c) => tells(h, c));
-  const quiet = cams.filter((c) => snoozedUntil(h, c.id));
-  const label = !quiet.length ? "Camera alerts" : camera ? `Alerts snoozed until ${clock(snoozedUntil(h, camera.id), hass.locale)}` : `Alerts: ${quiet.length} of ${cams.length} cameras snoozed`;
-  return html`<button class="${cls} ${quiet.length ? "zz" : ""}" @click=${() => openAlerts({ focus: camera?.id })} title="Alerts" aria-label=${label}>${icon(quiet.length ? mdiBellSleep : mdiBell)}</button>`;
+  const quiet = cams.filter((c) => snoozedUntil(h, c, hass));
+  const until = camera && quiet.length ? clock(snoozedUntil(h, camera, hass), hass.locale) : "";
+  const label = !quiet.length ? "Camera alerts" : camera ? `Alerts snoozed until ${until}` : `Alerts: ${quiet.length} of ${cams.length} cameras snoozed`;
+  return html`<button class="${cls} ${quiet.length ? "zz" : ""}" @click=${() => openAlerts({ focus: camera?.id })} title="Alerts" aria-label=${label}>${icon(quiet.length ? mdiBellSleep : mdiBell)}${until}</button>`;
 }
 
 export class HcAlerts extends LitElement {
-  static properties = { focus: { type: String }, _for: { state: true }, _all: { state: true }, _setup: { state: true }, _said: { state: true }, _tick: { state: true } };
+  static properties = { focus: { type: String }, hash: { type: String }, _for: { state: true }, _all: { state: true }, _setup: { state: true }, _said: { state: true }, _tick: { state: true } };
 
   static styles = [look, css`
     p { margin: 4px 2px 14px; color: var(--dim); font-size: 13px; }
@@ -95,7 +77,9 @@ export class HcAlerts extends LitElement {
     this.focus = "";
     this.house = house();
     this.head = new Playhead(); // small pictures, always the latest
+    this.hash = "";
     this._mine = new Set(); // snoozed since this opened: another length still counts for them
+    this._soon = new Map(); // id -> { until, at }: a timer was asked for, and isn't in Home Assistant's states yet
     let last = "";
     try {
       last = localStorage.getItem(KEPT);
@@ -127,12 +111,32 @@ export class HcAlerts extends LitElement {
     currentHass().post(path, body).catch((e) => (this._said = `That didn't work: ${e.message}`)).then(() => this.house.poll());
   }
 
-  _do(list, off) {
+  _until(c) {
+    const real = snoozedUntil(this.house, c);
+    const soon = this._soon.get(c.id);
+    if (soon && Math.abs(real - soon.until) > 5000 && Date.now() - soon.at < SETTLE_MS) return soon.until;
+    this._soon.delete(c.id);
+    return real;
+  }
+
+  _do(cams, off) {
     const h = this.house;
     const until = off ? endOf(this._for) : 0;
-    h.snoozed = { ...h.snoozed, ...Object.fromEntries(list.map((id) => [id, until])) };
-    for (const id of list) off ? this._mine.add(id) : this._mine.delete(id);
-    this._tell("api/snooze", { cameras: list, until });
+    for (const c of cams) off ? this._mine.add(c.id) : this._mine.delete(c.id);
+    const timers = cams.filter((c) => c.timer);
+    const list = cams.filter((c) => !c.timer).map((c) => c.id);
+    if (list.length) {
+      h.snoozed = { ...h.snoozed, ...Object.fromEntries(list.map((id) => [id, until])) };
+      this._tell("api/snooze", { cameras: list, until });
+    }
+    if (!timers.length) return;
+    for (const c of timers) this._soon.set(c.id, { until, at: Date.now() });
+    this._said = "";
+    this.requestUpdate();
+    runTimers(currentHass(), timers, until).catch((e) => {
+      this._soon.clear();
+      this._said = `That didn't work: ${e.message}`;
+    });
   }
 
   /** Another length: also for what was just snoozed here, for the camera this is about, or for all when all are. */
@@ -143,36 +147,37 @@ export class HcAlerts extends LitElement {
     } catch {
       // it counts for now
     }
-    const off = cams.filter((c) => snoozedUntil(this.house, c.id)).map((c) => c.id);
-    const list = off.length === cams.length ? off : off.filter((id) => this._mine.has(id) || id === this.focus);
+    const off = cams.filter((c) => this._until(c));
+    const list = off.length === cams.length ? off : off.filter((c) => this._mine.has(c.id) || c.id === this.focus);
     if (list.length) this._do(list, true);
   }
 
   _row(c) {
-    const until = snoozedUntil(this.house, c.id);
-    return html`<button class="row ${until ? "quiet" : ""}" role="switch" aria-checked=${until ? "false" : "true"} aria-label="Alerts from ${c.name}" @click=${() => this._do([c.id], !until)}>
+    const until = this._until(c);
+    const told = Object.keys(TYPES).filter((t) => this.house.alerts[c.id]?.includes(t)).map((t) => TYPES[t].name).join(", ");
+    return html`<button class="row ${until ? "quiet" : ""}" role="switch" aria-checked=${until ? "false" : "true"} aria-label="Alerts from ${c.name}" @click=${() => this._do([c], !until)}>
       <hc-stage cover .hass=${currentHass()} .house=${this.house} .head=${this.head} .camera=${c} .asleep=${true}></hc-stage>
-      <span><b>${c.name}</b><small>${until ? `Snoozed until ${clock(until, currentHass().locale)}` : Object.keys(TYPES).filter((t) => this.house.alerts[c.id].includes(t)).map((t) => TYPES[t].name).join(", ")}</small></span><i></i>
+      <span><b>${c.name}</b><small>${until ? `Snoozed until ${clock(until, currentHass().locale)}` : told || "On"}</small></span><i></i>
     </button>`;
   }
 
   _snooze(cams) {
-    const mine = cams.find((c) => c.id === this.focus);
+    const about = this.house.byId.get(this.focus); // maybe one that the page doesn't show
+    const mine = about && tells(this.house, about) ? about : null;
     const rest = cams.filter((c) => c !== mine);
-    const off = cams.filter((c) => snoozedUntil(this.house, c.id));
-    const ids = cams.map((c) => c.id);
+    const off = cams.filter((c) => this._until(c));
     return html`<h3 id="for">Snooze for</h3>
       <div class="for" role="radiogroup" aria-labelledby="for">${LENGTHS.map((l) => html`<button role="radio" aria-checked=${l === this._for} @click=${() => this._length(l, cams)}>${l.name}</button>`)}</div>
       ${mine ? html`<div class="list">${this._row(mine)}</div>` : nothing}
       <div class="list"><div class="every">
         <span><b>All cameras</b><small>${off.length === cams.length ? "All are snoozed" : off.length ? `${off.length} of ${cams.length} snoozed` : "All alerts are on"}</small></span>
-        ${off.length ? html`<button @click=${() => this._do(ids, false)}>Turn all on</button>` : nothing}
-        ${off.length < cams.length ? html`<button class="go" @click=${() => this._do(ids, true)}>Snooze all</button>` : nothing}
+        ${off.length ? html`<button @click=${() => this._do(cams, false)}>Turn all on</button>` : nothing}
+        ${off.length < cams.length ? html`<button class="go" @click=${() => this._do(cams, true)}>Snooze all</button>` : nothing}
       </div></div>
       ${!rest.length ? nothing : mine && !this._all
         ? html`<button class="more" @click=${() => (this._all = true)}>The other cameras${icon(mdiChevronDown)}</button>`
         : html`<div class="list">${rest.map((c) => this._row(c))}</div>`}
-      <p>A snoozed camera is quiet on everyone's phone and keeps recording. ${this.house.bells.length ? "The doorbell still rings." : ""}</p>`;
+      <p>A snoozed camera is quiet on everyone's phone and keeps recording. ${this.house.bells.length || this.house.cameras.some((c) => c.detect.visitor) ? "The doorbell still rings." : ""}</p>`;
   }
 
   _flip(c, type) {
@@ -203,19 +208,29 @@ export class HcAlerts extends LitElement {
     const h = this.house;
     const cams = h.cameras.filter((c) => tells(h, c));
     if (h.cameras.length) this._first ??= !cams.length; // nothing is told yet: only the choice, until this is opened again
-    return html`<hc-sheet fixed label="Camera alerts" @hc-close=${() => this.remove()}>
+    const theirs = h.cameras.some((c) => c.timer); // the user's own alerts
+    return html`<hc-sheet fixed label="Camera alerts" .hash=${this.hash} @hc-close=${() => this.remove()}>
       ${this._said ? html`<p class="bad">${this._said}</p>` : nothing}
       ${cams.length && !this._first ? this._snooze(cams) : nothing}
-      ${!this._first && !this._setup ? html`<button class="more" @click=${() => (this._setup = true)}>Set up${icon(mdiChevronDown)}</button>` : this._choose()}
+      ${theirs ? nothing : !h.cameras.length ? html`<p>${h.problem || "Loading\u2026"}</p>` : !this._first && !this._setup ? html`<button class="more" @click=${() => (this._setup = true)}>Set up${icon(mdiChevronDown)}</button>` : this._choose()}
     </hc-sheet>`;
   }
 }
 customElements.get("hc-alerts") || customElements.define("hc-alerts", HcAlerts);
 
 let current = null;
-export function openAlerts({ focus = "" } = {}) {
+export function openAlerts({ focus = "", hash = "" } = {}) {
   if (current) return current;
-  current = Object.assign(document.createElement("hc-alerts"), { focus });
+  current = Object.assign(document.createElement("hc-alerts"), { focus, hash });
   document.body.appendChild(current);
   return current;
+}
+
+/** #camera-alerts, from a dashboard's bar. */
+export function watchHash() {
+  const look = () => location.hash === HASH && openAlerts({ hash: HASH });
+  for (const n of ["location-changed", "hashchange", "popstate"]) window.addEventListener(n, look);
+  if (location.hash !== HASH) return;
+  history.replaceState(history.state, "", location.pathname + location.search); // a page that began with it: Back must not leave
+  openAlerts();
 }

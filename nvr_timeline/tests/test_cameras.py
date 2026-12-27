@@ -116,9 +116,9 @@ def test_an_answer_nobody_has_seen_yet_is_said_and_does_not_end_the_search(monke
             await nvr.start()
             alerts = SimpleNamespace(use=nothing, shots=SimpleNamespace(tidy=nothing))
             first = SimpleNamespace(again=asyncio.Event())
-            page = SimpleNamespace(exports=SimpleNamespace(prune=lambda: None), alerts=alerts, first=first, cameras=[], cutter=SimpleNamespace(rotations={}), problem="Looking", recorder={})
-            part = SimpleNamespace(use=nothing, cameras=[])
-            task = asyncio.create_task(main_module.look(page, nvr, part, part, part, SimpleNamespace(use=lambda _c: None), opts))
+            page = SimpleNamespace(exports=SimpleNamespace(prune=lambda: None), alerts=alerts, first=first, cameras=[], cutter=SimpleNamespace(rotations={}), problem="Looking", recorder={}, others=SimpleNamespace(look=lambda: None))
+            part = SimpleNamespace(use=nothing, cameras=[], on=False)
+            task = asyncio.create_task(main_module.look(page, nvr, part, part, part, SimpleNamespace(use=lambda _c: None, files=None), opts))
 
             async def until(done):
                 for _ in range(300):
@@ -152,7 +152,7 @@ def test_an_open_page_does_not_hold_up_the_end(tmp_path):
         go2rtc = web.Application()
         go2rtc.router.add_get("/ws", video)
         async with Rig(tmp_path) as rig, TestServer(go2rtc) as up:
-            rig.server.streams = SimpleNamespace(names={"ch6"}, ws=lambda _src: up.make_url("/ws"))
+            rig.server.streams = SimpleNamespace(names={"ch6"}, ws=lambda _src: (up.make_url("/ws"), {}))
             page = await rig.client.ws_connect("/api/live?src=ch6")
             assert (await page.receive()).type == WSMsgType.BINARY
             began, end = time.monotonic(), asyncio.create_task(rig.client.server.close())
@@ -168,7 +168,7 @@ def test_home_assistants_own_cameras_are_kept_by_name(tmp_path):
     async def main():
         async with Rig(tmp_path) as rig:
             rig.server.controls = SimpleNamespace(state=lambda: asyncio.sleep(0, {}))
-            rig.server.timeline, rig.server.events = SimpleNamespace(on=True), SimpleNamespace(works=True, hidden=set())
+            rig.server.timeline, rig.server.events = SimpleNamespace(on=True, cells=lambda _c: {}), SimpleNamespace(works=True, hidden=set())
             before, kept = rig.server._rev(), lambda: json.loads((tmp_path / "settings.json").read_text())["others"]
 
             async def choose(*ids):
@@ -188,7 +188,7 @@ def test_the_login_reaches_go2rtc_but_no_log_line():
     async def body(nvr, opts, _fake):
         _, cams = await discover.find(nvr, opts)
         login = load_credentials({**opts, "password": "a/b@c d"})
-        url = streams.config(cams, login)["streams"]["ch0"][0]
+        url = streams.config(cams, lambda: login)["streams"]["ch0"][0]
         assert url.startswith("rtsp://admin:a%2Fb%40c%20d@")
         assert "a%2Fb" not in streams.LOGIN.sub("//***@", f'WRN error="dial" url={url}')
 
@@ -220,17 +220,17 @@ def test_states_and_lights():
         c = Controls(nvr, lambda: load_credentials(opts))
         c.cameras = (await discover.find(nvr, opts))[1]
         s = await c.state()
-        assert (s["detect.ch0.person"], s["detect.ch0.vehicle"], s["light.ch0"], s["siren.ch0"]) == ("on", "off", "off", "off")
-        assert "light.ch2" not in s and "detect.ch3.motion" not in s  # it has none; it is away
+        assert (s["nvr.person.ch0"], s["nvr.vehicle.ch0"], s["nvr.light.ch0"], s["nvr.siren.ch0"]) == ("on", "off", "off", "off")
+        assert "nvr.light.ch2" not in s and "nvr.motion.ch3" not in s  # it has none; it is away
         await c.light(c.cameras, True)
         assert [p for n, p in fake.asked if n == "SetWhiteLed"] == [{"WhiteLed": {"channel": 0, "state": 1}}]
         c._asked = 0  # the recorder still tells the old state: ours counts for a moment
-        assert (await c.state())["light.ch0"] == "on"
+        assert (await c.state())["nvr.light.ch0"] == "on"
         with pytest.raises(NvrError, match="no light"):
             await c.light([x for x in c.cameras if x.id == "ch2"], True)
         fake.answers["GetAiState"] = {"people": 1}  # another shape: what is known stays
         c._asked = 0
-        assert (await c.state())["light.ch0"] == "on"
+        assert (await c.state())["nvr.light.ch0"] == "on"
 
     on(recorder(), body)
 
@@ -253,9 +253,9 @@ def test_a_siren_counts_its_times_so_it_ends_by_itself(monkeypatch):
         c = Controls(nvr, lambda: load_credentials(opts))
         c.cameras = (await discover.find(nvr, opts))[1]
         await c.siren(c.cameras, 12)
-        assert sent == [(263, 1, 0, 0, 3, 1)] and (await c.state())["siren.ch0"] == "on"
+        assert sent == [(263, 1, 0, 0, 3, 1)] and (await c.state())["nvr.siren.ch0"] == "on"
         sent.clear()
         await c.siren(c.cameras, 0)  # one that counts stops only after one by hand
-        assert sent == [(263, 1, 0, 2, 1, 1), (263, 1, 0, 2, 1, 0)] and (await c.state())["siren.ch0"] == "off"
+        assert sent == [(263, 1, 0, 2, 1, 1), (263, 1, 0, 2, 1, 0)] and (await c.state())["nvr.siren.ch0"] == "off"
 
     on(recorder(), body)

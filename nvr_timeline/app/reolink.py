@@ -96,11 +96,16 @@ class Recording:
         return max(0.0, (self.end_ms - self.start_ms) / 1000)
 
 
+def address(options: dict) -> tuple[str, str]:
+    """The recorder's host, and its port if that was typed too. ("": there is none yet)"""
+    host = re.sub(r"^\w+://", "", str(options.get("address") or "").strip()).rpartition("@")[2]  # copied from a browser, perhaps with a login in it
+    return re.match(r"([\w.-]*):?(\d*)", host).groups()
+
+
 def load_credentials(options: dict) -> Credentials:
     """The NVR's address and login, as typed into the add-on's options."""
-    host, username, password = (str(options.get(k) or "") for k in ("address", "username", "password"))
-    host = re.sub(r"^\w+://", "", host.strip()).rpartition("@")[2]  # copied from a browser, perhaps with a login in it
-    host, port = re.match(r"([\w.-]*):?(\d*)", host).groups()
+    username, password = (str(options.get(k) or "") for k in ("username", "password"))
+    host, port = address(options)
     if not (host and username and password):
         raise NvrAuthError("no address or login yet")
     use_https = bool(options.get("https"))
@@ -182,6 +187,7 @@ def local_days(t_ms: int, utc_offset_s: int) -> list[date]:
 
 
 BOUNDARY_MS = 2_000
+LONGEST_FILE_MS = 31 * 60_000
 
 
 def pick_recording(recs: list[Recording], t_ms: int, tolerance_ms: int = 120_000, hop: bool = True) -> Recording | None:
@@ -413,6 +419,13 @@ class NvrClient:
         if warm_other:
             self._warm(channel, "main" if stream == "sub" else "sub", days)
         return pick_recording(recs, t_ms, hop=hop)
+
+    def being_written(self, channel: int, stream: str, t_ms: int) -> Recording | None:
+        """The last one on the list, when a moment lies within a file's length of its start: the listed end of the one being written
+        runs behind, and a replay sends what there is. None: that day isn't on the list."""
+        recs = [r for (ch, st, day), _ in self._days.items() if (ch, st) == (channel, stream) and (held := self._held_day(ch, st, day)) for r in held[2]]
+        last = max(recs, key=lambda r: r.start_ms, default=None)
+        return last if last and last.start_ms <= t_ms < last.start_ms + LONGEST_FILE_MS else None
 
     async def between(self, channel: int, stream: str, from_ms: int, to_ms: int) -> list[Recording]:
         """The recordings that hold some of a stretch, in order. The NVR is asked again only when its list is from

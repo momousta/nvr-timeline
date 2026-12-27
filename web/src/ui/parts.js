@@ -6,7 +6,7 @@ import { around } from "../core/ha.js";
 import { eventThumb } from "../core/house.js";
 import { TYPES, describe, hidden, passes } from "../core/kinds.js";
 import { offered } from "../core/more.js";
-import { addDays, clock, clockS, day, startOfDay } from "../util/time.js";
+import { addDays, clock, clockS, day, span, startOfDay } from "../util/time.js";
 import { icon } from "./icon.js";
 import { left, openMore } from "./setup.js";
 
@@ -67,10 +67,9 @@ export function chooser(host) {
       host.requestUpdate();
     });
   }
-  const kinds = ["person", "car", "animal"];
-  const rang = [...host.house.events.values()].some((d) => Object.values(d.cams).some((list) => list.some((e) => describe(e.kind).type === "visitor")));
-  if (rang || hidden.has("visitor")) kinds.push("visitor");
-  if (house.recorded.some((c) => c.other)) kinds.push("motion", "live");
+  const seen = new Set([...house.events.values()].flatMap((d) => Object.values(d.cams).flatMap((list) => list.map((e) => describe(e.kind).type))));
+  const always = ["person", "car", "animal", ...(house.recorded.some((c) => c.film) ? ["motion", "live"] : [])];
+  const kinds = Object.keys(TYPES).filter((k) => always.includes(k) || seen.has(k) || hidden.has(k));
   const films = house.cameras.filter((c) => typeof house.kept[c.id]?.motion === "boolean");
   const film = (id) => {
     const k = house.kept[id];
@@ -131,7 +130,7 @@ export function eventList(host, cameras, { limit, current, names }) {
       const d = describe(e.kind);
       return html`<button class="ev" style="--c:${d.color}" aria-current=${current?.id === e.id} @click=${() => host.openEvent(e)}>
         <img loading="lazy" decoding="async" alt="" src=${eventThumb(e)} @load=${(ev) => (ev.target.style.visibility = "")} @error=${notYet(e)} />
-        <span class="cap"><b>${icon(d.icon)}<span>${d.name}</span></b><em>${clock(e.t, host.hass?.locale)}${names ? ` · ${host.house.byId.get(e.cam)?.name}` : ""}</em></span>
+        <span class="cap"><b>${icon(d.icon)}<span>${e.name || d.name}</span></b><em>${clock(e.t, host.hass?.locale)}${d.type === "live" && e.s ? ` \u00b7 ${span(e.s)}` : ""}${names ? ` · ${host.house.byId.get(e.cam)?.name}` : ""}</em></span>
       </button>`;
     })}
   </div>`;

@@ -11,7 +11,10 @@
 </style>
 </head>
 <body>
-<home-cameras></home-cameras>
-<script type="module" src="static/view.js?v={version}"></script>
+<nvr-cameras></nvr-cameras>
+<script type="module">
+  import { page } from "./static/view.js?v={version}";
+  page();
+</script>
 </body>
 </html>

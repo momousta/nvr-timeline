@@ -28,7 +28,7 @@ _LOGGER = logging.getLogger("nvr_timeline.past")
 
 # ── reading keyframes from a recording ──
 WRAP = 1 << 32
-KEY_SPEED = 16  # the fastest at which the Low stream still sends every keyframe, and only keyframes
+KEY_SPEED = {"sub": 16, "main": 4}  # the fastest at which a stream still sends every keyframe, and only keyframes
 SEEK_STEP_MS = 60_000  # steps this long are read with a seek each (~0.5 s) instead of all the seconds between them
 FILE_END_MS = 2_500  # a finished recording's last keyframe is this near its end
 FILE_END_IDLE_S = 0.8  # the recorder doesn't always say that a recording is over: this quiet there means it is
@@ -36,6 +36,8 @@ SEEK_SLACK_MS = 30_000  # a first frame this much too early: the seek was ignore
 LIVE_MS = 120_000  # a recording that ended this recently may still be growing
 LEAD_MS = 1_000  # start this much before: the keyframe at or after the moment may come a little late
 IDLE_S = 6.0
+EDGE_MS, EDGE_IDLE_S = 15_000, 0.6  # this near to now, a pause that long means the recorder has nothing newer yet
+RETRY_AFTER_S = 1.5
 WARM_LOGIN_S = 60.0
 MAX_RECORDINGS = 4  # a stretch crosses at most a file's end or two
 
@@ -65,13 +67,13 @@ class KeyReader:
         self._used = 0.0
         self._turn = asyncio.Lock()  # one login: one read at a time
 
-    async def read(self, channel: int, from_ms: int, to_ms: int, step_ms: int) -> Keys:
-        """One keyframe a step."""
+    async def read(self, channel: int, from_ms: int, to_ms: int, step_ms: int, stream: str = "sub", edge: bool = False) -> Keys:
+        """One keyframe a step; 0: every one. `edge`: up to now, as far as the recorder has it, and without a wait for more."""
         out = Keys()
         try:
             if step_ms < SEEK_STEP_MS:
                 async with self._turn:
-                    out.broken_off = self.busy() or await self._read(out, channel, from_ms, to_ms, step_ms)
+                    out.broken_off = self.busy() or await self._read(out, channel, from_ms, to_ms, step_ms, stream, edge)
                 return out
             for at in range(-(-from_ms // step_ms) * step_ms, to_ms, step_ms):
                 if self.busy():
@@ -92,6 +94,14 @@ class KeyReader:
             await self._read(out, channel, at_ms, at_ms + 1_200, 0)
         out.frames = sorted(out.frames, key=lambda f: abs(f[0] - at_ms))[:1]
         return out
+
+    @property
+    def reading(self) -> bool:
+        return self._turn.locked()
+
+    @property
+    def connected(self) -> bool:
+        return self._bc is not None
 
     async def close(self, idle: bool = False) -> None:
         """Hang up; with `idle` only when it wasn't used for a while."""
@@ -116,18 +126,23 @@ class KeyReader:
         self._bc = bc
         return bc
 
-    async def _read(self, out: Keys, channel: int, from_ms: int, to_ms: int, step_ms: int) -> bool:
+    async def _read(self, out: Keys, channel: int, from_ms: int, to_ms: int, step_ms: int, stream: str = "sub", edge: bool = False) -> bool:
         """-> broken off, because somebody was waiting"""
         deadline = time.monotonic() + 15 + 0.25 * (to_ms - from_ms + LEAD_MS) / 1000
         offset = await self.nvr.utc_offset()
-        at, fresh = from_ms - LEAD_MS, False
+        at, fresh, again = from_ms - LEAD_MS, False, edge
         for _ in range(MAX_RECORDINGS + 1):
             if at >= to_ms:
                 break
-            rec = await self.nvr.find(channel, "sub", at, fresh=fresh, hop=False, warm_other=False)
+            rec = self.nvr.being_written(channel, stream, at) if edge and not fresh and time.time() * 1000 - at < LIVE_MS else None
+            rec = rec or await self.nvr.find(channel, stream, at, fresh=fresh, hop=False, warm_other=False)
             if rec is None:
                 break
-            how = await self._replay(out, rec, at, from_ms, to_ms, step_ms, offset, deadline)
+            how = await self._replay(out, rec, at, from_ms, to_ms, step_ms, offset, deadline, edge)
+            if how == "ignored" and again and time.time() * 1000 - at < LIVE_MS:
+                again, fresh = False, True  # that moment wasn't on its disk yet
+                await asyncio.sleep(RETRY_AFTER_S)
+                continue
             if how != "ended":
                 return how == "broken off"
             # On in the next one. (The end listed for the one being written lags: then the last frame tells where it ended.)
@@ -138,15 +153,16 @@ class KeyReader:
             at, fresh = nxt, rec.end_ms < last
         return False
 
-    async def _replay(self, out: Keys, rec: Recording, at_ms: int, from_ms: int, to_ms: int, step_ms: int, offset: int, deadline: float) -> str:
-        """Read one recording from at_ms. -> "done" (reached to_ms, or there is nothing more), "ended" (the recording did), "broken off"."""
+    async def _replay(self, out: Keys, rec: Recording, at_ms: int, from_ms: int, to_ms: int, step_ms: int, offset: int, deadline: float, edge: bool = False) -> str:
+        """Read one recording from at_ms. -> "done" (reached to_ms, or there is nothing more), "ended" (the recording did),
+        "ignored" (the seek was), "broken off"."""
         bc = await self._client()
 
         def local(ms: int) -> datetime:
             return datetime.fromtimestamp(ms / 1000, timezone.utc).replace(tzinfo=None) + timedelta(seconds=offset)
 
         start_ms = max(at_ms, rec.start_ms)
-        replay = await bc.replay(rec.channel, rec.name, rec.stream, local(start_ms), KEY_SPEED)
+        replay = await bc.replay(rec.channel, rec.name, rec.stream, local(start_ms), KEY_SPEED[rec.stream])
         parser, anchor, first, seen = BcMediaParser(), None, True, start_ms
         finished = rec.end_ms < time.time() * 1000 - LIVE_MS
         try:
@@ -154,7 +170,8 @@ class KeyReader:
                 if step_ms and self.busy():
                     return "broken off"
                 at_end = finished and seen >= rec.end_ms - FILE_END_MS
-                chunk = await replay.read(idle_timeout=min(FILE_END_IDLE_S if at_end else IDLE_S, left))
+                idle = EDGE_IDLE_S if edge and time.time() * 1000 - seen < EDGE_MS else FILE_END_IDLE_S if at_end else IDLE_S
+                chunk = await replay.read(idle_timeout=min(idle, left))
                 if chunk is None:
                     return "ended" if replay.ended or at_end else "done"
                 for fr in parser.feed(chunk):
@@ -171,7 +188,7 @@ class KeyReader:
                     if first:
                         first = False
                         if t < at_ms - SEEK_SLACK_MS and at_ms > rec.start_ms + SEEK_SLACK_MS:
-                            return "done"  # the seek was ignored: it would send the whole file from its start
+                            return "ignored"  # it would send the whole file from its start
                     if not fr.key:
                         continue
                     seen = max(seen, t)

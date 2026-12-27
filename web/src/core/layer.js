@@ -14,16 +14,16 @@ let count = 0;
 export const layerOpen = () => count > 0;
 
 export class Layer {
-  /** `leaving()`: close() was asked for; `gone()`: it is to go now. */
-  constructor({ gone, leaving = () => {} }) {
-    Object.assign(this, { gone, leaving });
+  /** `leaving()`: close() was asked for; `gone()`: it is to go now. `hash`: this address opened it, that entry is its own. */
+  constructor({ gone, leaving = () => {}, hash = "" }) {
+    Object.assign(this, { gone, leaving, hash });
   }
 
   open() {
     count++;
     const entry = Date.now();
-    history.pushState({ ...history.state, hcLayer: entry }, "");
-    this._onPop = () => history.state?.hcLayer === entry || this._go();
+    if (!this.hash) history.pushState({ ...history.state, hcLayer: entry }, "");
+    this._onPop = () => (this.hash ? location.hash === this.hash : history.state?.hcLayer === entry) || this._go();
     this._onKey = (e) => {
       if (e.key !== "Escape") return;
       e.preventDefault();

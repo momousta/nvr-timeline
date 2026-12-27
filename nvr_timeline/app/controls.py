@@ -44,6 +44,7 @@ class Controls:
         self.nvr = nvr
         self._credentials = credentials
         self.cameras: list[Camera] = []
+        self.elsewhere: Callable[[Camera], bool] = lambda camera: False  # does Home Assistant have this one's states already?
         self._state: dict[str, str] = {}
         self._asked = 0.0
         self._lights: dict[str, float] = {}  # just switched -> until when our own word counts
@@ -51,7 +52,7 @@ class Controls:
         self._lock = asyncio.Lock()
 
     async def state(self) -> dict[str, str]:
-        """{"light.ch0": "on", "siren.ch0": "off", "detect.ch0.person": "off", ...}"""
+        """{"nvr.light.ch0": "on", "nvr.siren.ch0": "off", "nvr.person.ch0": "off", ...}"""
         async with self._lock:
             if time.monotonic() - self._asked >= FRESH_S:
                 try:
@@ -60,12 +61,12 @@ class Controls:
                     _LOGGER.debug("No states: %s: %s", type(err).__name__, err)
                 self._asked = time.monotonic()
         now = time.monotonic()
-        return {**self._state, **{f"siren.{c.id}": "on" if self._sirens.get(c.id, 0) > now else "off" for c in self.cameras if c.siren}}
+        return {**self._state, **{f"nvr.siren.{c.id}": "on" if self._sirens.get(c.id, 0) > now else "off" for c in self.cameras if c.siren}}
 
     async def _ask(self) -> None:
         commands, readers = [], []
         for c in self.cameras:
-            if not c.online:
+            if not c.online or self.elsewhere(c):
                 continue
             what = [("GetMdState", self._motion), ("GetAiState", self._ai)] + ([("GetWhiteLed", self._light)] if c.light else [])
             for cmd, reader in what:
@@ -78,16 +79,16 @@ class Controls:
                 reader(camera, value)
 
     def _motion(self, c: Camera, value: dict) -> None:
-        self._state[f"detect.{c.id}.motion"] = "on" if value.get("state") == 1 else "off"
+        self._state[f"nvr.motion.{c.id}"] = "on" if value.get("state") == 1 else "off"
 
     def _ai(self, c: Camera, value: dict) -> None:
         for theirs, ours in DETECTS.items():
             if ours in c.detects:
-                self._state[f"detect.{c.id}.{ours}"] = "on" if (value.get(theirs) or {}).get("alarm_state") == 1 else "off"
+                self._state[f"nvr.{ours}.{c.id}"] = "on" if (value.get(theirs) or {}).get("alarm_state") == 1 else "off"
 
     def _light(self, c: Camera, value: dict) -> None:
         if self._lights.get(c.id, 0) < time.monotonic():
-            self._state[f"light.{c.id}"] = "on" if (value.get("WhiteLed") or {}).get("state") == 1 else "off"
+            self._state[f"nvr.light.{c.id}"] = "on" if (value.get("WhiteLed") or {}).get("state") == 1 else "off"
 
     async def light(self, cameras: list[Camera], on: bool) -> None:
         cameras = [c for c in cameras if c.light and c.online]
@@ -99,7 +100,7 @@ class Controls:
             if isinstance(reply, NvrError):
                 failed = reply
                 continue
-            self._state[f"light.{c.id}"] = "on" if on else "off"
+            self._state[f"nvr.light.{c.id}"] = "on" if on else "off"
             self._lights[c.id] = time.monotonic() + SETTLE_S
         if failed is not None:
             raise failed

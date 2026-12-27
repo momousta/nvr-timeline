@@ -22,6 +22,7 @@ test("a message's link opens its camera, once", () => {
 
 test("the recorder's cameras have links too, and nothing else is taken for one", () => {
   assert.deepEqual(takeLink(at("/app/x/at/ch6/1798341197000")), { what: "at", camera: "ch6", more: "1798341197000" });
+  assert.equal(takeLink(at("/app/x/look/front_yard")).camera, "front_yard"); // an id of the user's own
   assert.deepEqual(takeLink(at("/app/x/alerts/camera.front_door")), { what: "alerts", camera: "camera.front_door", more: "" });
   for (const path of ["/app/x", "/config/app/x/answer/camera.a/1", "/app/x/answer/light.a/1", "/app/x/answer/camera.a/../b", "/app/x/open/ch0", "/lovelace/0"]) {
     const w = at(path);

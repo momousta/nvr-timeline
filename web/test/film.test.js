@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Film } from "../src/core/film.js";
+import { at } from "../src/core/ha.js";
 import { House } from "../src/core/house.js";
 import { Watch } from "../src/core/watch.js";
 
@@ -58,7 +59,7 @@ test("it plays from the moment it is asked for, jumps within, and is idle where 
   const states = [];
   const film = new Film(v, () => states.push(film.state), (cam, ms) => h.videoAt(cam, ms));
   film.play(null, { id: DOOR }, (T + 12.5) * 1000);
-  assert.deepEqual([v.url, v.currentTime, film.clock()], [`timeline/v/${DOOR}/visitor_${T}.mp4`, 10, (T + 12.5) * 1000]);
+  assert.deepEqual([v.url, v.currentTime, film.clock()], [at(`timeline/v/${DOOR}/visitor_${T}.mp4`), 10, (T + 12.5) * 1000]);
   film.play(null, { id: DOOR }, (T + 22.5) * 1000);
   assert.deepEqual([v.currentTime, states], [20, ["starting", "playing"]]);
   film.play(null, { id: DOOR }, T * 1000); // when they rang: the camera was still waking up

@@ -1,11 +1,25 @@
 /**
- * What the view needs from around it. Here that is this add-on: its page comes through Home Assistant's ingress, so whoever
- * sees it has logged in there, and everything is asked for at the address the page came from.
+ * What the view needs from around it. Here that is this add-on: this program comes through Home Assistant's ingress, so whoever
+ * runs it has logged in there, and everything is asked for at the address it came from (static/view.js). That is so on the app's
+ * own page and on a dashboard's, where the cards (cards.js) have brought it.
  */
-const here = () => new URL(".", document.baseURI);
+const here = () => new URL("..", import.meta.url);
 
 /** The add-on's address for this page. */
 export const nvrBase = async () => here().href;
+export const at = (path) => new URL(path, here()).href;
+
+/** On a dashboard nobody but the cards keeps the login to the app: they renew it. */
+let renew = null;
+export const onLoginLost = (fn) => (renew = fn);
+
+/** One request to the app. */
+export async function request(path, options) {
+  const r = await fetch(at(path), options);
+  if (!renew || r.status !== 401) return r;
+  await renew();
+  return fetch(at(path), options);
+}
 
 export function wsUrl(path) {
   const url = new URL(path, here());
@@ -49,8 +63,15 @@ export function around() {
 /** Times as this user reads them: Home Assistant's own settings, else the browser's. */
 const locale = () => around()?.locale || { language: navigator.language, time_format: "language" };
 
-/** An event of Home Assistant's has the time it last came as its state. */
-const stateOf = (s) => (s.entity_id.startsWith("event.") ? (Date.now() - Date.parse(s.state) < RANG_MS ? "on" : "off") : s.state);
+/** An event of Home Assistant's has the time it last came as its state. A timer's is when it ends, "" while it doesn't run. */
+function stateOf(s) {
+  if (s.entity_id.startsWith("event.")) return Date.now() - Date.parse(s.state) < RANG_MS ? "on" : "off";
+  if (s.entity_id.startsWith("timer.")) return s.state === "active" ? s.attributes.finishes_at || "" : "";
+  return s.state;
+}
+
+/** The app's own names for what the recorder tells of a camera (controls.py): "nvr.light.ch0". */
+const ours = (id) => id.startsWith("nvr.");
 
 /**
  * The page's `hass`: the part of Home Assistant's object the view uses, made of what the add-on knows (lights, sirens,
@@ -62,6 +83,7 @@ class Host {
     this._told = "";
     this._ours = {};
     this._ids = [];
+    this._asks = true;
     this.hass = this._make({});
   }
 
@@ -77,9 +99,9 @@ class Host {
 
   async _poll() {
     clearTimeout(this._timer);
-    if (document.hidden) return;
+    if (document.hidden || !this._asks) return;
     try {
-      const r = await fetch(new URL("api/state", here()), { cache: "no-store" });
+      const r = await request("api/state", { cache: "no-store" });
       if (r.ok) this._take(await r.json());
     } catch {
       // the next round
@@ -88,11 +110,19 @@ class Host {
     this._timer = setTimeout(() => this._poll(), POLL_MS);
   }
 
-  /** Entities of Home Assistant's that belong to cameras shown here: their lights, sirens and bells. */
+  /** The cameras' lights, sirens, bells and timers: Home Assistant's come from its page, the others from the app. */
   borrow(ids) {
-    this._ids = ids;
+    this._ids = ids.filter((id) => !ours(id));
     clearInterval(this._look);
-    if (ids.length) this._look = setInterval(() => document.hidden || this._take(this._ours), LOOK_MS);
+    if (this._ids.length) this._look = setInterval(() => document.hidden || this.look(), LOOK_MS);
+    this.look();
+    const asked = this._asks;
+    this._asks = ids.some(ours);
+    if (this._asks && !asked) this._poll();
+  }
+
+  /** Home Assistant's page has new states. */
+  look() {
     this._take(this._ours);
   }
 
@@ -109,20 +139,25 @@ class Host {
   }
 
   async _post(path, body) {
-    const r = await fetch(new URL(path, here()), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const r = await request(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.message || `The app answered ${r.status}.`);
     this._take(d);
   }
 
-  /** "light", "turn_on" / "turn_off", { entity_id }: one, or a list; the recorder's, Home Assistant's, or some of both. */
+  /**
+   * "light", "turn_on" / "turn_off", { entity_id }: one, or a list; the recorder's, Home Assistant's, or some of both. What the options name as a camera's light
+   * or siren may be a switch: each is switched as what it is.
+   */
   _service(domain, service, { entity_id, ...data }) {
-    const theirs = [entity_id].flat().filter((id) => this._ids.includes(id));
-    const ours = [entity_id].flat().filter((id) => !this._ids.includes(id));
-    return Promise.all([
-      theirs.length && around().callService(domain, service, { entity_id: theirs, ...data }),
-      ours.length && this._post(`api/${domain}`, { cameras: ours.map((id) => id.split(".")[1]), on: service === "turn_on" }),
-    ]);
+    const kinds = new Map();
+    for (const id of [entity_id].flat()) {
+      const kind = ours(id) ? "" : id.split(".")[0];
+      kinds.set(kind, [...(kinds.get(kind) || []), id]);
+    }
+    return Promise.all([...kinds].map(([kind, ids]) => (kind
+      ? around().callService(kind, service, { entity_id: ids, ...(kind === domain ? data : {}) })
+      : this._post(`api/${domain}`, { cameras: ids.map((id) => id.split(".")[2]), on: service === "turn_on" }))));
   }
 }
 

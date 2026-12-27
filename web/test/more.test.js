@@ -48,11 +48,11 @@ test("the chosen ones stand after the recorder's; their lights and sirens are Ho
   around(hass);
   const posted = [];
   const files = {
-    "cameras.json": { rev: "1", levels: {}, fine: [], can: {}, others: ["camera.door_live_view", "camera.sold", "camera.gate_live_view"], cameras: [{ id: "ch0", name: "Yard", light: "light.ch0", siren: "siren.ch0", cells: { 2: [448, 256] } }] },
+    "cameras.json": { rev: "1", levels: {}, fine: [], can: {}, others: ["camera.door_live_view", "camera.sold", "camera.gate_live_view"], cameras: [{ id: "ch0", name: "Yard", light: "nvr.light.ch0", siren: "nvr.siren.ch0", cells: { 2: [448, 256] } }] },
     "live.json": { now: Date.now() / 1000, day: 20000, coverage: {}, i: {}, e: {}, cameras: "1" },
   };
   globalThis.document = Object.assign(new EventTarget(), { hidden: false, baseURI: "http://ha/x/" });
-  globalThis.fetch = async (url, { body }) => (posted.push([String(url).split("/x/")[1], JSON.parse(body)]), { ok: true, json: async () => ({ "light.ch0": "on" }) });
+  globalThis.fetch = async (url, { body }) => (posted.push([String(url).split("/src/")[1], JSON.parse(body)]), { ok: true, json: async () => ({ "nvr.light.ch0": "on" }) });
   const h = new House({ base: "/b/", fetchFn: async (url) => ({ ok: true, json: async () => files[url.slice(3).split("?")[0]] }) });
   t.after(() => host.borrow([]));
   await h.poll();
@@ -61,6 +61,9 @@ test("the chosen ones stand after the recorder's; their lights and sirens are Ho
   await host.hass.callService("light", "turn_on", { entity_id: h.cameras.map((c) => c.light).filter(Boolean) });
   assert.deepEqual([hass.asked, posted], [[["light", "turn_on", ["light.gate_light"]]], [["api/light", { cameras: ["ch0"], on: true }]]]);
   hass.asked.length = posted.length = 0;
+  await host.hass.callService("light", "turn_off", { entity_id: ["switch.porch", "light.gate_light"] }); // a switch is one
+  assert.deepEqual(hass.asked.map(([domain, , ids]) => [domain, ids]), [["switch", ["switch.porch"]], ["light", ["light.gate_light"]]]);
+  hass.asked.length = 0;
   t.mock.timers.enable({ apis: ["setTimeout"] });
   await soundSiren(host.hass, h.cameras, 60);
   assert.deepEqual([hass.asked, posted], [[["siren", "turn_on", ["siren.gate_siren"], 60]], [["api/siren", { camera: "ch0", seconds: 60 }]]]);

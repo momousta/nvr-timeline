@@ -1,3 +1,5 @@
+import { request } from "./ha.js";
+
 /** Tells the app that somebody watches a camera that has no recorder, so that it films it meanwhile (keeper.py). */
 const EVERY_MS = 5000;
 
@@ -27,7 +29,7 @@ export class Watch {
   }
 
   _send(camera, on) {
-    fetch(new URL("api/watch", document.baseURI), { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ camera, on }) })
+    request("api/watch", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ camera, on }) })
       .then((r) => r.json()).then(({ filmed }) => on && this._id === camera && this._filmed(!!filmed)).catch(() => {});
   }
 }

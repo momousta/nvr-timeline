@@ -4,7 +4,7 @@
  * the add-on, which names and dates them. Low ("sub") plays everywhere; High ("main") is HEVC and needs a device that
  * decodes it.
  */
-import { nvrBase, sleep } from "./ha.js";
+import { nvrBase, request, sleep } from "./ha.js";
 import { HLS_JS_PATH, NvrError, clockAt, codecSupported, messageOf, newClientId, nextFileTime, playbackMode } from "./nvr-api.ts";
 
 const POLL_MS = 150;
@@ -39,7 +39,7 @@ function loadHls(base) {
 export async function nvrCall(hass, path, { body, blob } = {}) {
   let r;
   try {
-    r = await fetch((await nvrBase(hass)) + path, {
+    r = await request(path, {
       method: body || blob ? "POST" : "GET",
       headers: body ? { "Content-Type": "application/json" } : blob ? { "Content-Type": blob.type || "image/jpeg" } : undefined,
       body: body ? JSON.stringify(body) : blob,

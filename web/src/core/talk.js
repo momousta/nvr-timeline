@@ -2,14 +2,16 @@
  * The viewer's microphone to a camera's speaker.
  *
  * 16 kHz PCM over a websocket to the add-on, which speaks the recorder's own protocol, as the Reolink app does. A camera of
- * Home Assistant's takes the microphone itself into its live connection (live-other.js). A camera hears its own speaker, so
- * the view turns the sound down while we speak (`speaking`).
+ * Home Assistant's takes the microphone itself into its live connection (live-other.js), and one of the user's own go2rtc as a WebRTC
+ * track into its stream there. The recorder's cameras hear their own speaker, so the view turns the sound down while we speak
+ * (`speaking`).
  *
  * `stop` ends the line to the camera but keeps the microphone, silent; `release` closes it. While a page has a microphone
  * open, Android treats it as a call: the camera's sound plays at the call's volume. Closing the microphone ends that, and
  * the sound would go on at the media volume, which is often zero ("I mute, and I don't hear them any more").
  */
 import { wsUrl } from "./ha.js";
+import { RTC } from "./live.js";
 
 export const RATE = 16000;
 const READY_MS = 13_000;
@@ -25,6 +27,9 @@ const MESSAGES = {
   NotFoundError: "This device has no microphone.",
   NotReadableError: "Another app is using the microphone.",
 };
+
+// That talk goes straight from the phone to go2rtc, unlike the recorder's (through Home Assistant).
+const NO_PATH = "No direct connection from here. Use the home Wi-Fi, or a VPN to it.";
 
 /** Float samples at `inRate` to 16-bit PCM at 16 kHz. */
 export function toPcm16(input, inRate) {
@@ -71,7 +76,8 @@ export class Talk {
     const run = ++this._run;
     const alive = () => run === this._run;
     this._set("connecting");
-    this._timer = setTimeout(() => alive() && this._fail(`${camera.name} didn't answer.`), line ? WAKE_MS : READY_MS);
+    this._answered = false;
+    this._timer = setTimeout(() => alive() && this._fail(this._answered ? NO_PATH : `${camera.name} didn't answer.`), line ? WAKE_MS : READY_MS);
     try {
       if (!navigator.mediaDevices?.getUserMedia) throw { name: "insecure" };
       this._context(); // made inside the tap: a phone may not let it run otherwise
@@ -96,7 +102,8 @@ export class Talk {
         this._line = line;
         await line.speak(this._mic.getAudioTracks()[0]);
         if (alive()) this._on();
-      } else await this._connect(camera.nvr, this._ctx, alive);
+      } else if (camera.nvr === null) await this._track(camera.live, alive);
+      else await this._connect(camera.nvr, this._ctx, alive);
       if (alive()) await this._meter(this._ctx, alive);
     } catch (err) {
       if (alive()) this._fail(MESSAGES[err?.name] || err?.message || "Talk didn't start.");
@@ -113,9 +120,11 @@ export class Talk {
     this._line = null;
     if (ws) {
       ws.onmessage = ws.onclose = null;
-      if (ws.readyState === 1) ws.send("stop");
+      if (ws.readyState === 1 && !this._pc) ws.send("stop");
       ws.close();
     }
+    this._pc?.close();
+    this._pc = null;
     this._node?.port && (this._node.port.onmessage = null);
     this._node?.disconnect();
     this._source?.disconnect();
@@ -183,6 +192,49 @@ export class Talk {
     };
     ws.onclose = () => alive() && this._fail("The connection to the camera ended.");
     this._send = (samples) => ws.readyState === 1 && ws.send(toPcm16(samples, ctx.sampleRate).buffer);
+    this._on();
+  }
+
+  /** The microphone as a track of its own into the camera's stream. */
+  async _track(stream, alive) {
+    const ws = new WebSocket(wsUrl(`api/live?src=${encodeURIComponent(stream)}`));
+    this._ws = ws;
+    const pc = (this._pc = new RTCPeerConnection(RTC));
+    for (const t of this._mic.getAudioTracks()) pc.addTransceiver(t, { direction: "sendonly" });
+    pc.onicecandidate = (e) => ws.readyState === 1 && e.candidate?.candidate && ws.send(JSON.stringify({ type: "webrtc/candidate", value: e.candidate.candidate }));
+    const early = [];
+    await new Promise((resolve, reject) => {
+      ws.onopen = async () => {
+        try {
+          await pc.setLocalDescription(await pc.createOffer());
+          ws.send(JSON.stringify({ type: "webrtc/offer", value: pc.localDescription.sdp }));
+        } catch (e) {
+          reject(e);
+        }
+      };
+      ws.onmessage = async ({ data }) => {
+        const m = JSON.parse(data);
+        if (m.type === "webrtc/answer") {
+          await pc.setRemoteDescription({ type: "answer", sdp: m.value }).catch(reject);
+          this._answered = true; // from here on only the way between the phone and the house can fail
+          for (const c of early.splice(0)) pc.addIceCandidate(c).catch(() => {});
+        } else if (m.type === "webrtc/candidate") {
+          const c = { candidate: m.value, sdpMid: "0" };
+          if (pc.remoteDescription) pc.addIceCandidate(c).catch(() => {});
+          else early.push(c);
+        } else if (m.type === "error") reject(new Error("The camera isn't answering."));
+      };
+      ws.onclose = () => pc.connectionState !== "connected" && reject(new Error("The camera isn't answering."));
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === "connected") resolve();
+        else if (pc.connectionState === "failed") reject(new Error(NO_PATH));
+      };
+    });
+    if (!alive()) return;
+    pc.onconnectionstatechange = () => {
+      if (alive() && ["failed", "closed"].includes(pc.connectionState)) this._fail("The connection to the camera ended.");
+    };
+    ws.onclose = null;
     this._on();
   }
 

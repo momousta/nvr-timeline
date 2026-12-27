@@ -12,7 +12,7 @@ import { LitElement, css, html } from "lit";
 
 import { clamp } from "../core/ha.js";
 import { drawCut } from "../core/frames.js";
-import { describe, hidden, passes } from "../core/kinds.js";
+import { describe, hidden, passes, quiet } from "../core/kinds.js";
 import { addDays, clockS, day, startOfDay, tick } from "../util/time.js";
 import { unturn } from "../util/landscape.ts";
 
@@ -432,7 +432,11 @@ export class HcTrack extends LitElement {
         const d = describe(e.kind);
         if (hidden.has(d.type)) continue;
         if (passes(e.kind, this.pressed)) shown.push({ x: X(e.t), camera: cam.id, event: e, d });
-        if (this.film) { // how long it lasted
+        else if (quiet.has(d.type) && !e.s) {
+          ctx.fillStyle = "rgba(138,148,163,.75)";
+          ctx.fillRect(X(e.t) - 1, h - 6, 2, 4);
+        }
+        if (this.film && (e.s || !e.files)) { // how long it lasted
           ctx.fillStyle = d.color;
           ctx.fillRect(X(e.t), h - 6, Math.max(2, (e.s * 1000 * this.w) / this.span), 4);
         }
@@ -449,7 +453,7 @@ export class HcTrack extends LitElement {
     }
     shown.sort((a, b) => a.x - b.x);
     // Badges that would lie on each other become one, with the more telling icon.
-    const RANK = { visitor: 0, person: 1, car: 2, animal: 3, motion: 4, live: 5 };
+    const RANK = { visitor: 0, person: 1, car: 2, door: 3, animal: 4, live: 5, light: 6, motion: 7 };
     for (const s of shown) {
       const last = hits[hits.length - 1];
       if (last && s.x - last.x < BADGE * 0.9) {

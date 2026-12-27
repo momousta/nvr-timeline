@@ -3,7 +3,8 @@
  * two cameras and for sixteen, some twice as wide as the others, some standing on their side.
  */
 const REST = 330; // on a PC: the time track, and the first events below it
-const SLIM = 0.42; // on a phone, two standing cameras at the sides of the others are this slim
+const SLIM = 0.42; // two standing cameras at the sides of only some others are this slim
+const HOUSE = 0.8; // a page like the house from above may be this much smaller than the largest one
 const MOVES = [0, 1, -1, 2, -2]; // a wide camera may go this many places on when that makes the rows even
 const MOVED = 0.02; // and each place has to be worth it
 
@@ -52,6 +53,18 @@ export function arrange(cameras, room, high) {
       const width = Math.min(room, (space - tree.g) / tree.k);
       const size = width * (tree.k * width + tree.g);
       if (!best || size > best.size) best = { tree, width, size };
+    }
+    if (sides && wide.length === 1) {
+      // Like the house from above: the wide one large over two others, the standing ones at their sides, the rest below.
+      const [a, b, ...more] = plain;
+      const front = row([one(tall[0], SLIM), col([...alone, row([one(a), one(b)], gap)], gap), one(tall[1], SLIM)], gap);
+      const least = best.size * HOUSE;
+      for (let n = more.length ? 1 : 0, house = 0; n <= more.length; n++) {
+        const tree = n ? col([front, ...rows(more, n)], gap) : front;
+        const width = Math.min(room, (space - tree.g) / tree.k);
+        const size = width * (tree.k * width + tree.g);
+        if (size > Math.max(least, house)) [best, house] = [{ tree, width, size }, size];
+      }
     }
   } else {
     // A phone: two in a row, or one above the other if all of them fit so. The page scrolls.

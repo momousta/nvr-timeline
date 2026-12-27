@@ -7,15 +7,22 @@ live video and talk, Ring-MQTT its pictures and a stream to record from. Both kn
 from __future__ import annotations
 
 import asyncio
+import re
 from dataclasses import dataclass
+from typing import Callable
+from urllib.parse import urlsplit
 
 from bell import Bell
+from discover import Camera
 from events import Events
 from home import Home, HomeError
 from keeper import Keeper
 from settings import Settings
 from shots import Shots
 from timeline import Timeline
+
+
+REOLINK = {"person": "binary_sensor", "vehicle": "binary_sensor", "pet": "binary_sensor", "motion": "binary_sensor", "floodlight": "light", "siren": "siren"}
 
 
 @dataclass(frozen=True)
@@ -38,11 +45,12 @@ class Other:
 
 
 class Others:
-    """The chosen ones, and what happens at them."""
+    """The chosen ones, and what happens at them. `recorder()`: its address."""
 
-    def __init__(self, home: Home, settings: Settings, timeline: Timeline, events: Events, shots: Shots, room: int) -> None:
-        self.home, self.settings = home, settings
+    def __init__(self, home: Home, settings: Settings, timeline: Timeline, events: Events, shots: Shots, room: int, recorder: Callable[[], str] = str) -> None:
+        self.home, self.settings, self.recorder = home, settings, recorder
         self.found: list[Other] = []
+        self._there: dict[str, dict[str, str]] = {}  # what Home Assistant has of the recorder's cameras
         self.bell = Bell(home, settings, shots)
         self.keeper = Keeper(home, settings, timeline, events, room)
         self._watching: asyncio.Task | None = None
@@ -51,6 +59,7 @@ class Others:
 
     def look(self) -> None:
         """What belongs to them now."""
+        self._there = reolink_there(self.home, self.recorder())
         self.found = self.bell.others = [o for o in (_find(self.home, c) for c in self.settings["others"]) if o]
         self.keeper.use(self.found)
         self._watching = asyncio.create_task(self._watch())
@@ -60,6 +69,10 @@ class Others:
             await self.home.watch(e for o in self.found for e in o.entities)
         except HomeError:
             pass  # it went away: once it is back it is asked anew
+
+    def there(self, camera: Camera) -> dict[str, str]:
+        """What Home Assistant has of one of the recorder's cameras: {"person": entity, "light": ..., ...}"""
+        return self._there.get(str(camera.channel)) or self._there.get(camera.uid) or {}
 
     def by_id(self, camera: str) -> Other | None:
         return next((o for o in self.found if o.id == camera), None)
@@ -106,6 +119,19 @@ def _find(home: Home, camera: str) -> Other | None:
         camera, device.get("name_by_user") or device.get("name") or name, bells=has("event", "doorbell") + has("binary_sensor", end="_ding"),
         motions=has("event", "motion") + has("binary_sensor", "motion", end="_motion"), picture=one("camera", "_snapshot"), info=one("sensor", "_info"),
     )  # fmt: skip
+
+
+def reolink_there(home: Home, address: str) -> dict[str, dict[str, str]]:
+    """What Home Assistant's own Reolink integration has of this recorder's cameras: channel, or the camera's own UID -> {"person": entity,
+    "light": ..., ...}. It is told what they see, so nobody has to ask the recorder."""
+    hubs = {str(i[1]): urlsplit(d.get("configuration_url") or "").hostname for d in home.devices.values() for i in d["identifiers"] if i[0] == "reolink" and "_" not in str(i[1])}
+    uid = next((u for u, host in hubs.items() if host == address), "")
+    out: dict[str, dict[str, str]] = {}
+    for e in home.entities.values() if uid else ():
+        m = re.fullmatch(rf"{re.escape(uid)}_([A-Za-z0-9]+)_([a-z]+)", str(e.get("unique_id") or "")) if e.get("platform") == "reolink" and not e.get("disabled_by") else None
+        if m and e["entity_id"].startswith(f"{REOLINK.get(m[2])}."):
+            out.setdefault(m[1], {})[{"floodlight": "light"}.get(m[2], m[2])] = e["entity_id"]
+    return out
 
 
 def _numbers(device: dict) -> set[str]:

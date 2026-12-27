@@ -109,6 +109,84 @@ The same phones can be told what the cameras see. At first they are told nothing
 - On Android the messages have a channel of their own, *Cameras*.
 - The choice is the same for everybody, and everybody who opens the page can change it.
 
+## On your own dashboards
+
+The same view as cards: all cameras, or one of them.
+
+1. Copy the file [`dashboard/nvr-timeline-cards.js`](https://github.com/momousta/nvr-timeline/blob/main/dashboard/nvr-timeline-cards.js)
+   into Home Assistant's folder `config/www`.
+2. In **Settings > Dashboards**, the three dots, **Resources**, add `/local/nvr-timeline-cards.js` as a *JavaScript module*. Load the
+   page again.
+3. Add a card by hand:
+
+```yaml
+type: custom:home-cameras   # every camera over one time track; best alone in a view of the type "panel"
+```
+
+```yaml
+type: custom:home-camera    # one camera, live; a tap opens the whole view over the page
+camera: ch0                 # the recorder's first camera is ch0, or the id you gave it
+name: Yard                  # optional; false: none
+```
+
+- The file is small and brings the rest from the app, behind Home Assistant's login. So it is the same for every version of the app.
+- With `camera:`, a page of `home-cameras` belongs to that camera and opens it at once. Then a link to that page can say more:
+  `?t=<time in ms>` opens it at that moment, `?answer=1` with sound and microphone, `?alerts=1` with the sheet that snoozes its alerts.
+- `bottom: 84` keeps so much free for a bar at the bottom of the dashboard. A link to `#camera-alerts` opens the alerts' sheet on any page.
+- A small live picture (`home-camera`) wakes a sleeping camera up. The page with all of them doesn't.
+
+## Together with what you have
+
+None of this is needed. It is for a house that already has a go2rtc, or automations of its own for its cameras. The options are there
+once *Show unused optional configuration options* is on.
+
+**Home Assistant's Reolink integration** is used by itself when it has this recorder at the same address: for the cameras' lights, and what
+they see right now. On Android, a button at the top of a camera then also opens this moment in the Reolink app. (It finds the recorder there by
+a hash of its number, the UID.)
+
+**Your own go2rtc.** Give its address (and login), and name the streams under *Single cameras*. They are then shown from there, over
+WebRTC: without the second of delay. The browser asks two public servers (Cloudflare's and Google's STUN) for its own address then, as
+WebRTC does. go2rtc has to have its usual ports, 1984 and 8554, and WebRTC has to work there already.
+
+| Under *Single cameras* | |
+|---|---|
+| `channel` | The camera's number on the recorder, from 1. Without it, the camera is only in your go2rtc |
+| `stream`, `stream_high` | Its streams there: Low and High |
+| `stream_h264` | For a camera whose `stream` is H.265 (Ring): the same as H.264, for devices that can't show H.265 |
+| `id` | Lower-case letters, digits and `_`. Its pictures are kept under this name: choose it before the first ones |
+| `name`, `rotate`, `hidden` | As above |
+| `sleeps` | Live only when somebody opens it: for a camera without `channel`, a Ring camera for example. (Those of the recorder are always read) |
+| `talk` | It has a speaker, and its stream takes a microphone |
+| `zoom` | How far the picture is zoomed in for Answer: `1.5` |
+| `light`, `siren` | What its buttons switch: `light.garage`, `switch.garage_siren`. With a script for the sirens (below), `siren` only says whether it sounds |
+| `rings`, `moves` | What tells that somebody rings or that something moves: a `binary_sensor` or an `event` |
+
+Once every camera is listed, the page has that order. The live view of a camera without `channel` is recorded while somebody watches it,
+wherever that is, with date and time on it, and kept like the videos of a Ring camera (above), in the same **Room for videos**.
+
+**Photos and clips of your own automations** (`clips`). They are the list of what happened then, and the recorder isn't asked for its own.
+The app reads them in `media/snapshots/<id>/`, and only reads:
+
+- `person_20261227_131415.gif`, `.mp4`, `.jpg` or `_snapshot.jpg`: what it was, and when. The same beginning is the same event. *What* is
+  a word like `person`, `car`, `dog`, `motion`, `visitor`, `light_on`, `front_door_opened`.
+- `person_20261227_131415.txt`: who or what it was, for the list: `2 people`.
+- `snapshot_...` and `hourly_...` are no events. A camera without `channel` gets its time track from them and from the videos, and from
+  `media/snapshots/_stills/<id>.jpg`, which may be saved over again and again.
+
+**Alerts of your own.** If there is a `timer.<id>` for a camera, the bell starts and stops that timer: let your automations stay quiet while
+it runs. The app's own alerts can stay off.
+
+**A script for the sirens** (`siren_script`). It is called with `camera` (an id, or `all`) and `seconds` (0: stop). Its description shows in
+the question before.
+
+**For your scripts and apps** (`api_token`, at least 32 characters, sent as `Authorization: Bearer <token>`). The address is this app's host
+name, from Home Assistant or another app: `http://d1fb3b45-nvr-timeline:8099`. Nobody else in your network can reach it.
+
+- `GET /api/clip?camera=<id>&start=-3&duration=5&format=gif` (or `mp4`, `jpg`; `fps`, `width`): the last seconds of a camera of the
+  recorder, from memory: it may begin up to 25 seconds ago.
+- `POST /api/frames` with `{"channel": 0, "stream": "sub", "from": <ms>, "to": <ms>}` (here the channel counts from 0; `main`: High): the
+  key frames of a recording, up to now, at most 3 minutes: `{"codec", "complete", "frames": [{"t", "data"}]}`, `data` in base64.
+
 ## Options
 
 | Option | What it does | Example |
@@ -116,9 +194,10 @@ The same phones can be told what the cameras see. At first they are told nothing
 | The recorder's address, User, Password | As typed on the page at the first start. After a change here, restart the app | |
 | Days of pictures | How long the time track goes back. 0: no time track | `30` |
 | Days to fill in | After the first start, this many days come from the recorder's recordings. 0: it begins now | `7` |
-| Room for videos (GB) | Only for cameras from Home Assistant with Ring-MQTT. The recorder keeps its own recordings | `5` |
+| Room for videos (GB) | Only for cameras that aren't the recorder's: from Home Assistant with Ring-MQTT, or from your own go2rtc. The recorder keeps its own recordings | `5` |
 | Ask over https, Port, Media port | Only when they aren't the usual ones (80 or 443, and 9000). The first two are set by themselves | |
 | Single cameras | Not needed. For a camera that hangs on its side (`rotate`), needs another name, or shouldn't be on the page (`hidden`). `channel` is its number on the recorder, from 1 | `channel: 2`, `rotate: 90` |
+| Your own go2rtc, Photos and clips, Script for the sirens, Token | *Together with what you have*, above | |
 | Log | How much it writes down | `info` |
 
 ## The pictures of the time track
@@ -133,16 +212,19 @@ The same phones can be told what the cameras see. At first they are told nothing
 ## Good to know
 
 - **Who can open it:** everybody who can log in to Home Assistant. It has no port of its own.
-- **What it talks to:** the recorder, Home Assistant and Ring-MQTT, nobody else. It may use Home Assistant's API, as an
+- **What it talks to:** the recorder, Home Assistant and Ring-MQTT, and your own go2rtc if you name one. Nobody else. It may use Home Assistant's API, as an
   administrator: it reads the lists of devices, entities and phones, listens to the cameras you added and takes their pictures,
   sends messages to the phones you chose, and hears the Snooze button of those. For the first start it also looks there for the address
   of a Reolink recorder, and in the list of users whether whoever types its password is an administrator. The messages go through Home Assistant's push service,
   and Google's or Apple's. Home Assistant's security rating for it is the highest (8).
-- **The pictures of the messages** are in the app's only folder of Home Assistant's, `media/nvr_timeline`: a phone can't fetch them from
+- **Home Assistant's folders:** it has one of its own, `media/nvr_timeline`, and may read `media/snapshots`, which it does only with
+  *Photos and clips of your own automations*. Nothing else.
+- **The pictures of the messages** are in `media/nvr_timeline`: a phone can't fetch them from
   anywhere else. Everybody who is logged in to Home Assistant can see them there, and a backup with *Media* has them. Each is deleted
   after a day. The last ones stay there while the app is stopped, and after you removed it.
 - **What its page asks Home Assistant:** your language, how you like times written, and the cameras you added from there, with their
-  lights and sirens; for an administrator, also whether two-way audio is on. All of it as whoever is looking, with their rights.
+  lights and sirens; what its Reolink integration has of the recorder's cameras; and what you name in the options: lights, sirens, sensors, the
+  script, and the timers. For an administrator, also whether two-way audio is on. All of it as whoever is looking, with their rights.
 - **The load on the recorder:** one connection per camera, always, for the pictures and everybody who watches Low; one more for
   each camera somebody watches in High, and one for the alerts. A recorder carries only so many: the one this was made with restarts at about 28.
 - **The load on Home Assistant:** on a small PC 5 to 25% of one core, and about 300 MB of memory. On a Raspberry Pi: not known yet.
@@ -154,7 +236,8 @@ One recorder: an NVS8 with firmware 3.6. Other Reolink recorders may work or not
 
 Ring-MQTT 5.9 with a real doorbell and a real camera: pictures and videos. The recorder's word for the alerts, and switching a port of it
 on, with the real one; a first start with all ports off only with a made-up one. Home Assistant's own Ring integration, talk and Answer
-only with a made-up doorbell in a real Home Assistant (2026.12), and made-up phones. Talk on a real iPhone: not tried yet.
+only with a made-up doorbell in a real Home Assistant (2026.12), and made-up phones. Talk on a real iPhone: not tried yet. *On your own
+dashboards* and *Together with what you have*: in the one house that has all of it.
 
 ## When something is wrong
 

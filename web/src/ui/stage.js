@@ -6,7 +6,7 @@
  * Properties: hass, house, head (Playhead), camera, big, quality ("sub" Low | "main" High), sound, cover (fill the box),
  * turn (degrees the whole view is turned), asleep (something covers it: no live stream), exact (while the moment is moved,
  * the recording's own frame of it, where that is loaded), still (a picture's address, shown instead of the time track's: what
- * happened there has no video).
+ * happened there has no video), awake (a tile that may wake a sleeping camera up: somebody opened the page for this one).
  * Events: hc-swipe { dir }, hc-tap, hc-skip { s }, hc-state (live or recording changed).
  */
 import { LitElement, css, html, nothing } from "lit";
@@ -26,6 +26,8 @@ import { icon } from "./icon.js";
 const MAX_ZOOM = 8;
 const TAP_MS = 280;
 const LIVE_LINGER_MS = 8000; // back to live within this: the stream is still open
+const STAMP = 0.05; // the edge with the date and name on the pictures of a camera of the user's own go2rtc (views.py): a tile has its own name, and round corners cut these
+const LAST_S = 26 * 3600; // so far back its last picture still stands for it while it sleeps
 const STALE_S = 90; // a picture this much older than the moment shown says its own time
 const LOST_MS = 12_000; // no live picture for this long: say so
 const GONE_MS = 4000; // the same when there was one before
@@ -46,6 +48,7 @@ export class HcStage extends LitElement {
     asleep: { attribute: false },
     exact: { type: Boolean },
     still: { type: String },
+    awake: { type: Boolean },
     _live: { state: true },
     _rec: { state: true },
     _note: { state: true },
@@ -154,7 +157,7 @@ export class HcStage extends LitElement {
   // ── what to show ────────────────────────────────────────────────────
 
   get _wantsLive() {
-    if (!this.big && (this.camera?.battery || this._rested)) return false;
+    if (!this.big && !this.awake && (this.camera?.battery || this._rested)) return false;
     return !!(this.isConnected && this.hass && this.camera && this.head?.live && this._seen && !this.asleep && !document.hidden);
   }
 
@@ -175,6 +178,7 @@ export class HcStage extends LitElement {
     return (this.live ||= new Kind(this.renderRoot.querySelector("video.live"), {
       onState: (s) => {
         this._live = s;
+        if (this.camera.film && !this.camera.other && (s === "playing" || s === "idle")) this.house.soon(); // its recording began, or is saved
         this._patience();
         this.redraw();
         this._tell();
@@ -197,7 +201,7 @@ export class HcStage extends LitElement {
       const high = this.quality === "main" && c.hd;
       const { line } = this;
       this._volume();
-      line.open(high ? c.hd : c.live, { alt: high ? c.live : "", silent: !this.big });
+      line.open(high ? c.hd : c.live, { alt: high ? c.live : c.alt || "", silent: !this.big, rtc: c.rtc, h265: high ? c.h265 : !!c.alt });
     } else if (this.live && this.live.state !== "idle" && !this._linger) {
       this._linger = setTimeout(() => {
         this._linger = 0;
@@ -242,7 +246,7 @@ export class HcStage extends LitElement {
 
   /** Play the recording from a moment (the big view, at rest): the recorder's, or a video the app has made. */
   play(ms, quality) {
-    const Kind = this.camera.other ? Film : Recording;
+    const Kind = this.camera.film ? Film : Recording;
     if (this.rec && this.rec.constructor !== Kind) this.rec.stop();
     this._players ||= new Map();
     if (!this._players.has(Kind)) this._players.set(Kind, new Kind(this.renderRoot.querySelector("video.rec"), () => {
@@ -260,6 +264,7 @@ export class HcStage extends LitElement {
       // Where the browser wants a tap first, unmuting without one would stop the picture too.
       v.muted = !this.sound || (v.classList.contains("live") && !!this.live?.blocked);
     }
+    this.live?.setSound(this.sound);
     this._duck();
   }
 
@@ -323,8 +328,8 @@ export class HcStage extends LitElement {
   _draw() {
     const c = this.renderRoot?.querySelector("canvas");
     if (!c?.width || !this.camera || !this.house?.live || !this.head) return;
-    const { id: cam, other, past } = this.camera;
-    if (other && (this.head.live || !past)) return this._drawLast(c);
+    const { id: cam, film, other, past } = this.camera;
+    if (film && (this.head.live || !past)) return this._drawLast(c);
     const { frames } = this.house;
     const t = this.head.now() / 1000;
     let p = null;
@@ -339,8 +344,8 @@ export class HcStage extends LitElement {
       const last = frames.latest(cam, t);
       if (last) p = frames.cell(cam, last.level, last.cell, 0) || frames.pick(cam, last.t, "h", 1);
       if (p && (this._lost || t - p.t > STALE_S)) note = clock(p.t * 1000, this.hass?.locale);
-    } else if (other) {
-      p = this._before(t);
+    } else if (film) {
+      p = this._before(t, other ? SPARSE_S : LAST_S);
       some = p !== undefined;
       if (p && !this.head.moving && t - p.t > STALE_S) note = older(p.t);
     } else {
@@ -365,7 +370,7 @@ export class HcStage extends LitElement {
         ctx.fillRect(0, 0, c.width, c.height);
       }
       ctx.imageSmoothingQuality = this.head.moving ? "low" : "high";
-      drawCut(ctx, p, 0, 0, c.width, c.height, this.cover);
+      drawCut(ctx, p, 0, 0, c.width, c.height, this.cover, film && !other ? STAMP : 0);
     } else if (!some || this._blankCam !== cam) {
       // Nothing was recorded then (or another camera's picture is still there): never leave an old picture up.
       ctx.fillStyle = "#0b0c0e";
@@ -378,10 +383,10 @@ export class HcStage extends LitElement {
   }
 
   /** A camera without a recorder: its last picture before a moment (s); null while that is loading, undefined: there is none. */
-  _before(t) {
+  _before(t, back = SPARSE_S) {
     const { frames } = this.house;
     const levels = this.head.moving ? [this.head.want() === "o" ? "o" : "h"] : frames.fine.filter((l) => l !== "o"); // (the overview's may be from 15 minutes later)
-    const at = frames.latest(this.camera.id, t, SPARSE_S, levels);
+    const at = frames.latest(this.camera.id, t, back, levels);
     return at ? frames.cell(this.camera.id, at.level, at.cell, this.big ? 0 : 1) || null : undefined;
   }
 
@@ -395,14 +400,15 @@ export class HcStage extends LitElement {
     }
     let p = live && last(this.camera.id, () => this.redraw());
     if (p) p = { ...p, sx: 0, sy: 0, sw: p.image.width, sh: p.image.height };
-    if (live && this.camera.past) {
-      const kept = this._before(Date.now() / 1000);
+    const { other, past } = this.camera;
+    if (live && past) {
+      const kept = this._before(Date.now() / 1000, other ? SPARSE_S : LAST_S);
       if (kept && kept.t * 1000 > (p?.t || 0)) p = { ...kept, t: kept.t * 1000 };
     }
     const ctx = c.getContext("2d", { alpha: false });
     ctx.fillStyle = "#0b0c0e";
     ctx.fillRect(0, 0, c.width, c.height);
-    if (p?.sw) drawCut(ctx, p, 0, 0, c.width, c.height, this.cover);
+    if (p?.sw) drawCut(ctx, p, 0, 0, c.width, c.height, this.cover, other ? 0 : STAMP);
     const old = p && Date.now() - p.t > STALE_S * 1000;
     const on = old && day(p.t, this.hass?.locale);
     this._set("_note", old ? `${on === day(Date.now(), this.hass?.locale) ? "" : `${on} `}${clock(p.t, this.hass?.locale)}` : "");
@@ -411,7 +417,7 @@ export class HcStage extends LitElement {
 
   _why() {
     const since = this.house.live?.filling;
-    return since && !this.camera.other && this.head.now() / 1000 > since ? "Still being filled in from the recorder" : "No picture of this time";
+    return since && !this.camera.film && this.head.now() / 1000 > since ? "Still being filled in from the recorder" : "No picture of this time";
   }
 
   _set(key, v) {
@@ -424,7 +430,7 @@ export class HcStage extends LitElement {
   shot() {
     const video = this._rec !== "idle" && this.rec?.status ? this.renderRoot.querySelector("video.rec") : this.live?.state === "playing" && this.head.live ? this.renderRoot.querySelector("video.live") : null;
     if (!video) {
-      const p = this.camera.other ? !this.head.live && this._before(this.head.now() / 1000) : this.house.frames.pick(this.camera.id, this.head.now() / 1000);
+      const p = this.camera.film ? !this.head.live && this._before(this.head.now() / 1000) : this.house.frames.pick(this.camera.id, this.head.now() / 1000);
       if (!p) return null;
       const canvas = Object.assign(document.createElement("canvas"), { width: p.sw, height: p.sh });
       drawCut(canvas.getContext("2d"), p, 0, 0, p.sw, p.sh);
@@ -555,6 +561,11 @@ export class HcStage extends LitElement {
 
   _fire(name, detail) {
     this.dispatchEvent(new CustomEvent(name, { detail, bubbles: true, composed: true }));
+  }
+
+  /** Start zoomed in on the middle. */
+  zoomBy(s) {
+    this._zoomTo(s, 0, 0);
   }
 
   _zoomTo(s, x, y) {

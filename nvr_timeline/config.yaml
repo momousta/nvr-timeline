@@ -1,5 +1,5 @@
 name: NVR Timeline
-version: "0.7.0"
+version: "0.8.0"
 slug: nvr_timeline
 url: https://github.com/momousta/nvr-timeline
 stage: experimental
@@ -22,7 +22,7 @@ panel_admin: false
 # start, for the recorder's address and to let only an administrator type its login (app/home.py).
 homeassistant_api: true
 # A message's picture has to be where a phone can fetch it: this app has one folder there, media/nvr_timeline (apparmor.txt), and
-# deletes each after a day.
+# deletes each after a day. `clips`: it also reads media/snapshots.
 map:
   - type: media
     read_only: false
@@ -52,8 +52,25 @@ schema:
   port: port?
   media_port: port?
   cameras:
-    - channel: int(1,64)
+    - channel: int(1,64)?
+      stream: str?
+      stream_high: str?
+      stream_h264: str?
+      id: match(^[a-z0-9_]{1,40}$)?
       name: str?
       rotate: list(90|180|270)?
       hidden: bool?
+      zoom: float(1,4)?
+      sleeps: bool?
+      talk: bool?
+      light: match(^(light|switch)\.[a-z0-9_]+$)?
+      siren: match(^(siren|switch|input_boolean)\.[a-z0-9_]+$)?
+      rings: match(^(binary_sensor|event)\.[a-z0-9_]+$)?
+      moves: match(^(binary_sensor|event)\.[a-z0-9_]+$)?
+  go2rtc_address: str?
+  go2rtc_username: str?
+  go2rtc_password: password?
+  clips: bool?
+  siren_script: match(^script\.[a-z0-9_]+$)?
+  api_token: password?
   log_level: list(debug|info|warning)

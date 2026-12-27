@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.8.0 (2026-12-27)
+
+For a house that has more already. Who doesn't use it only notices the first three points.
+
+- When Home Assistant's Reolink integration has the recorder too, the cameras' lights and what they see come from there: at once, and the
+  recorder isn't asked. On Android, a button opens the moment in the Reolink app.
+- When the options name every camera, their order there is the page's.
+- The page says so when the recorder no longer answers or refuses the login.
+- **On your own dashboards:** the whole view, or one live camera, as cards.
+- **Your own go2rtc:** its streams on this page, over WebRTC, also of cameras that aren't on the recorder. Their live views are recorded.
+- **Photos and clips of your own automations** as the list of what happened, with names.
+- Your own timers for the bell, a script of yours for the sirens, and clips and frames for your scripts.
+- It may read one more folder of Home Assistant's, `media/snapshots`. Its security rating stays the highest (8).
+
 ## 0.7.0 (2026-12-27)
 
 - **A simpler first start.** Nothing has to be typed on the Configuration tab: the page asks for the recorder's password, mostly knows its

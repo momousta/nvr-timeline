@@ -5,24 +5,25 @@
  * live.json is asked for every LIVE_MS while a view is in sight: it brings today's pictures and says which other days have
  * changed, so nothing else is asked for twice.
  */
-import { Signal, around, host } from "./ha.js";
+import { Signal, around, at, host, request } from "./ha.js";
 import { Frames } from "./frames.js";
 import { forgetBut, reshaped } from "./keep.js";
-import { hidden } from "./kinds.js";
+import { hidden, quiet } from "./kinds.js";
 import { describeOther } from "./more.js";
+import { script } from "./siren.js";
 
-const BASE = "timeline/";
+const BASE = at("timeline/");
 const LIVE_MS = 10_000;
 const DAY = 86400;
-const VIDEO_MS = 700e3; // no video of a camera without a recorder is longer
+const VIDEO_MS = 3700e3; // no video of a camera without a recorder is longer (views.py)
 const EARLY_MS = 1500; // just before it begins it is meant too
 
 export class House {
   constructor({ base = BASE, fetchFn } = {}) {
     this.base = base;
-    this.fetchFn = fetchFn || ((url, opt) => fetch(url, opt));
+    this.fetchFn = fetchFn || request;
     this.changed = new Signal();
-    this.frames = new Frames({ base, onReady: () => this.changed.emit("picture"), budget: budget() });
+    this.frames = new Frames({ base, fetchFn: this.fetchFn, onReady: () => this.changed.emit("picture"), budget: budget() });
     this.cameras = [];
     this.byId = new Map();
     this.events = new Map(); // UTC day -> { rev, cams: camera -> [event] }
@@ -37,7 +38,8 @@ export class House {
     this.phones = []; // { id, name, on }: the phones that can be told
     this.alerts = {}; // camera -> what of it they are told: types (kinds.js)
     this.snoozed = {}; // camera -> until when they aren't (ms)
-    this._ours = []; // the recorder's
+    this.alone = false; // on the app's own page, not on a dashboard
+    this._ours = []; // the recorder's, and those of the user's own go2rtc
     this.recorded = []; // the ones that show and have a past here
     this._days = new Map(); // UTC day -> rev of the coverage loaded
     this._users = 0;
@@ -89,7 +91,7 @@ export class House {
       this._days.set(live.day, "live");
       for (const d of [live.day, live.day - 1]) this._wantDays.add(d); // the evening before too: a slide back needs it at once
       await this._loadDays();
-      this.problem = Date.now() / 1000 - live.now > 120 ? "The timeline has stopped updating." : "";
+      this.problem = Date.now() / 1000 - live.now > 120 ? "The timeline has stopped updating." : live.problem || "";
       this._resolve(this);
       this.changed.emit("live");
     } catch (err) {
@@ -117,8 +119,11 @@ export class House {
     this.phones = d.phones || [];
     this.alerts = d.alerts || {};
     this.snoozed = d.snoozed || {};
+    script.id = d.siren_script || "";
+    quiet.clear();
+    if (d.clips) for (const type of ["light", "motion"]) quiet.add(type);
     forgetBut(this.others);
-    this._ours = d.cameras.map((c) => ({ ...c, past: true }));
+    this._ours = d.cameras.map((c) => ({ ...c, past: true, film: c.nvr === null }));
     this._all = "";
     await this._join();
     this.frames.setCameras([...d.cameras, ...Object.entries(this.kept).map(([id, { cells }]) => ({ id, cells }))], d.levels, d.fine);
@@ -128,15 +133,32 @@ export class House {
   async _join() {
     const hass = around();
     const others = (await Promise.all(this.others.map((id) => describeOther(hass, id, this.kept[id])))).filter(Boolean);
-    const all = [...this._ours, ...others];
+    const all = [...this._ours, ...others].map((c) => (hass?.states[`timer.${c.id}`] ? { ...c, timer: `timer.${c.id}` } : c));
     const now = JSON.stringify(all);
     if (now === this._all) return false;
     this._all = now;
     this.cameras = all.filter((c) => !c.hidden); // the grid's, and the swipes'
     this.recorded = this.cameras.filter((c) => c.past);
     this.byId = new Map(all.map((c) => [c.id, c]));
-    host.borrow(others.flatMap((c) => [c.light, c.siren, ...Object.values(c.detect)]).filter(Boolean));
+    host.borrow(all.flatMap((c) => [c.light, c.siren, c.timer, ...Object.values(c.detect || {})]).filter(Boolean));
     return true;
+  }
+
+  /** A camera by its id, or by the name of its page on a dashboard: "front-right" is front_right. */
+  camera(id) {
+    return this.byId.get(id) || this.byId.get(String(id).replaceAll("-", "_")) || null;
+  }
+
+  /** Something changes in a moment (a live view that is recorded begins or ends): ask then, not at the next round. */
+  soon() {
+    this._soon?.forEach(clearTimeout);
+    this._soon = [2000, 4500].map((ms) => setTimeout(() => this._users && this.poll(), ms));
+  }
+
+  /** Since when (ms) a live view is being recorded (views.py), or 0. */
+  recording(cam) {
+    const { rec, now } = this.live || {};
+    return rec?.[cam] && Date.now() / 1000 - now < 45 ? rec[cam] * 1000 : 0; // an old answer says nothing about now
   }
 
   /** Have the pictures and events around a moment (ms) known. */
@@ -158,7 +180,7 @@ export class House {
       if (erev && this.events.get(day)?.rev !== erev) {
         const had = this.events.get(day);
         this.events.set(day, { rev: erev, cams: had?.cams || {} });
-        jobs.push(this._json(`e/${day}.json?r=${erev}`).then((e) => this.events.set(day, { rev: erev, cams: parseEvents(e) }), () => this.events.delete(day)));
+        jobs.push(this._json(`e/${day}.json?r=${erev}`).then((e) => this.events.set(day, { rev: erev, cams: this._parse(e) }), () => this.events.delete(day)));
       }
     }
     if (jobs.length) this._loading = Promise.all([this._loading, ...jobs]).then(() => this.changed.emit("days"));
@@ -182,6 +204,23 @@ export class House {
     return out;
   }
 
+  /**
+   * camera -> [[start (s), kind, seconds, ...]] as events: { cam, t (ms), kind, s, id }. One of a camera without a recorder has, as a
+   * fourth, how much later than the start its video begins. Then `video`: { from, to } (ms), or null when there is none. One from the
+   * user's own files has two more: `name` (who or what it was) and `files` (files.py: "s", "j", "g", "v").
+   */
+  _parse(byCam) {
+    const out = {};
+    for (const [cam, list] of Object.entries(byCam)) {
+      const film = cam.includes(".") || this.byId.get(cam)?.film;
+      out[cam] = list.map(([t, kind, s, begins = 0, name = "", files = ""]) => {
+        const e = { cam, t: t * 1000, kind, s, name, files, id: `${cam}/${kind}_${t}` };
+        return film ? { ...e, s: s && Math.max(1, begins + s), video: s ? { from: e.t + begins * 1000, to: e.t + (begins + s) * 1000 } : null } : e;
+      });
+    }
+    return out;
+  }
+
   /** The event whose own video shows a moment (ms) of a camera without a recorder, or null. */
   videoAt(cam, ms) {
     const near = this.eventsBetween(cam, ms - VIDEO_MS, ms + EARLY_MS).filter((e) => e.video && ms > Math.min(e.t, e.video.from) - EARLY_MS && ms < e.video.to);
@@ -189,25 +228,14 @@ export class House {
   }
 }
 
-/**
- * camera -> [[start (s), kind, seconds]] as events: { cam, t (ms), kind, s, id }. One of a camera without a recorder has a
- * fourth: how much later than the start its video begins. Then `video`: { from, to } (ms), or null when there is none.
- */
-function parseEvents(byCam) {
-  const out = {};
-  for (const [cam, list] of Object.entries(byCam)) out[cam] = list.map(([t, kind, s, begins]) => {
-    const e = { cam, t: t * 1000, kind, s, id: `${cam}/${kind}_${t}` };
-    if (begins === undefined) return e;
-    return { ...e, s: s && Math.max(1, begins + s), video: s ? { from: e.t + begins * 1000, to: e.t + (begins + s) * 1000 } : null };
-  });
-  return out;
-}
-
 /** Its video. */
 export const eventVideo = (e) => `${BASE}v/${e.id}.mp4`;
 
 /** Its small picture. */
 export const eventThumb = (e) => `${BASE}t/${e.id}.jpg`;
+
+/** What there is to look at when there is no video of it: its GIF, its photo, else the small picture. */
+export const eventPicture = (e) => (e.files.includes("g") ? `${BASE}c/${e.id}.gif` : /[sj]/.test(e.files) ? `${BASE}c/${e.id}.jpg` : eventThumb(e));
 
 /** Memory for decoded pictures: less on a small phone. */
 function budget() {

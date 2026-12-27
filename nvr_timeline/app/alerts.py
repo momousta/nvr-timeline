@@ -89,7 +89,7 @@ class Alerts:
     # ── what is seen ──
     def seen(self, channel: int, kinds: set[str]) -> None:
         """All that one of the recorder's cameras sees now."""
-        cam = f"ch{channel}"
+        cam = next((c.id for c in self.cameras.values() if c.channel == channel), "")
         now, before = {TYPES[k] for k in kinds}, self._now.get(cam)
         self._now[cam] = now
         if cam in self.cameras and (before is not None or time.monotonic() - self.sees.since > FIRST_S):

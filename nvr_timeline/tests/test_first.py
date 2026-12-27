@@ -106,7 +106,7 @@ def new(monkeypatch, tmp_path):
                 n.server = Server("test", "", nvr, part, part, None, SimpleNamespace(prune=lambda: None), timeline, events, None, SimpleNamespace(rotations={}), others, alerts, n.first)
                 n.page = TestClient(TestServer(n.server.app()))
                 await n.page.start_server()
-                look = asyncio.create_task(main_module.look(n.server, nvr, part, part, SimpleNamespace(use=nothing), SimpleNamespace(use=lambda _c: None), options))
+                look = asyncio.create_task(main_module.look(n.server, nvr, part, part, SimpleNamespace(use=nothing, on=False), SimpleNamespace(use=lambda _c: None, files=None), options))
                 try:
                     await test(n)
                 finally:

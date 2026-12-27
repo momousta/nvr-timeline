@@ -10,19 +10,21 @@
 import { LitElement, css, html, nothing } from "lit";
 import {
   mdiAlarmLight, mdiCamera, mdiChevronLeft, mdiClose, mdiDownload, mdiFlashlight, mdiFlashlightOff, mdiFullscreen, mdiFullscreenExit,
-  mdiMicrophone, mdiMicrophoneOff, mdiPhoneHangup, mdiVolumeHigh, mdiVolumeOff,
+  mdiMicrophone, mdiMicrophoneOff, mdiOpenInApp, mdiPhoneHangup, mdiVolumeHigh, mdiVolumeOff,
 } from "@mdi/js";
 
 import { NEWEST_MS, cuts, cutting } from "../core/cut.js";
-import { eventThumb, eventVideo } from "../core/house.js";
+import { eventPicture, eventVideo } from "../core/house.js";
 import { describe } from "../core/kinds.js";
 import { download, savePicture } from "../core/record.js";
-import { silence, sirenOn, soundSiren } from "../core/siren.js";
+import { script, silence, sirenOn, soundSiren } from "../core/siren.js";
+import { tellable } from "../core/snooze.js";
 import { Talk } from "../core/talk.js";
 import { Watch } from "../core/watch.js";
 import { TurnWatcher, portraitScreen } from "../util/landscape.ts";
+import { canOpenReolink, reolinkLink, reolinkUid } from "../util/reolink-app.ts";
 import { span } from "../util/time.js";
-import { bell, tellable } from "./alerts.js";
+import { bell } from "./alerts.js";
 import { icon } from "./icon.js";
 import { chips, chooser, eventList, lowHigh, openCalendar, pressed, whenLine, writeMoment } from "./parts.js";
 import { look } from "./style.js";
@@ -32,6 +34,8 @@ import "./stage.js";
 import "./track.js";
 
 const REST_MS = 300; // at rest this long, the recording starts
+const BEFORE_MS = 5000; // the user's own files are named by the moment something was noticed: its recording begins this much earlier
+const FILE_S = 25; // and it is about so long
 const UI_MS = 3500; // full screen: the buttons hide after this
 const AWAY_MS = 15_000; // out of sight this long: a talk ends
 const SIREN_S = 10;
@@ -65,6 +69,7 @@ export class HcCamera extends LitElement {
     .bar { flex: none; display: flex; align-items: center; gap: 4px; height: 48px; padding: 0 6px; }
     .bar h1 { flex: 1; min-width: 0; margin: 0; font-size: 18px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .bar button { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; }
+    .bar .bell.zz { width: auto; display: flex; align-items: center; gap: 5px; padding: 0 8px; font-weight: 600; font-size: 13px; }
     .body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 10px calc(16px + env(safe-area-inset-bottom)); scrollbar-width: thin; scrollbar-color: #3a4049 transparent; }
     .pic { position: relative; margin: 0 -10px; }
     hc-stage { width: 100%; aspect-ratio: var(--shape); max-height: min(58cqh, 100cqw * 1.2); }
@@ -126,7 +131,7 @@ export class HcCamera extends LitElement {
     :host([answer]) .main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
     :host([answer]) .pic { flex: 1; min-height: 0; margin: 0; }
     :host([answer]) hc-stage { position: absolute; inset: 0; height: 100%; max-height: none; aspect-ratio: auto; }
-    :host([answer]) .side, :host([answer]) .when, :host([answer]) .acts { display: none; }
+    :host([answer]) .side, :host([answer]) hc-track, :host([answer]) .when, :host([answer]) .acts { display: none; }
     @container hc (min-aspect-ratio: 5/4) {
       :host([answer]) .main { flex-direction: row; }
       :host([answer]) .call { width: 170px; display: flex; flex-direction: column; justify-content: center; padding: 10px; }
@@ -193,7 +198,7 @@ export class HcCamera extends LitElement {
 
   /** The event whose video shows this moment, at a camera without a recorder. */
   get _video() {
-    return this.cam.other && this._plays && !this.head.live ? this.house.videoAt(this.camera, this.head.now()) : null;
+    return this.cam.film && this._plays && !this.head.live ? this.house.videoAt(this.camera, this.head.now()) : null;
   }
 
   connectedCallback() {
@@ -272,14 +277,14 @@ export class HcCamera extends LitElement {
 
   _write() {
     const e = this._during;
-    writeMoment(this.renderRoot, this.head, this.hass?.locale, e ? describe(e.kind).name : "");
+    writeMoment(this.renderRoot, this.head, this.hass?.locale, e ? e.name || describe(e.kind).name : "");
   }
 
   /** The event that was opened, while its moment is on screen, or null. */
   get _during() {
     const e = this._picked;
     const t = this.head.now();
-    return e && !this.head.live && t > Math.min(e.t, e.video?.from ?? e.t) - 1500 && t < e.t + Math.max(1, e.s) * 1000 ? e : null;
+    return e && !this.head.live && t > Math.min(e.t, e.video?.from ?? e.t) - (e.files ? BEFORE_MS : 0) - 1500 && t < e.t + Math.max(1, e.s || (e.files ? FILE_S : 0)) * 1000 ? e : null;
   }
 
   /** The track came to rest: live, or the recording from there. */
@@ -305,7 +310,7 @@ export class HcCamera extends LitElement {
     if (!head.live && !head.moving && !this._restTimer && rec?.state === "playing") head.set(rec.clock()); // the track runs with it (a jump that hasn't begun yet stays)
     else if (head.live) this._write();
     this.watch.now(this.cam?.other && this.cam.past && head.live && stage?.live?.state === "playing" ? this.camera : "");
-    if (this.answer || this.watch.since) this.requestUpdate(); // how long they have been talking, or it has been recorded
+    if (this.answer || this._filming) this.requestUpdate(); // how long they have been talking, or it has been recorded
     if (rec?.state === "error" && rec.error.code === "no_recording" && !head.live && head.t > Date.now() - 45e3) head.goLive();
   }
 
@@ -331,7 +336,7 @@ export class HcCamera extends LitElement {
 
   /** An event is its recording, from its beginning. */
   openEvent(e) {
-    this.jump(e.video?.from ?? e.t);
+    this.jump(e.video?.from ?? e.t - (e.files && !this.house.camera(e.cam)?.film ? BEFORE_MS : 0));
     this._picked = e;
     this.requestUpdate();
   }
@@ -366,7 +371,7 @@ export class HcCamera extends LitElement {
 
   _talkChanged() {
     const { talk } = this;
-    this.stage?.duck(talk.state === "on" && talk.speaking);
+    this.stage?.duck(talk.state === "on" && talk.speaking && this.cam?.nvr !== null);
     if (talk.state === "error") {
       this._hold = false;
       if (!this.answer) this._say(talk.message, true, 6000);
@@ -410,12 +415,14 @@ export class HcCamera extends LitElement {
     this._hold = !!this.cam?.other && !this.test;
     setTimeout(() => (this._hold = false), MIC_MS); // the browser asks first, perhaps: the picture doesn't wait for that
     this.head.goLive();
+    this.updateComplete.then(() => this.stage?.zoomBy(this.cam?.zoom || 1)); // the visitor, not the walls beside the door
     if (!this.test) this.updateComplete.then(() => this.stage?.updateComplete).then(() => this.isConnected && !this._talking && this._toggleTalk());
   }
 
   _hangUp() {
     this.talk.release();
     this._setSound(false);
+    this.stage?.zoomBy(1);
     this.answer = false;
   }
 
@@ -467,7 +474,7 @@ export class HcCamera extends LitElement {
 
   /** The page to download a part of the recording, around what is on screen. */
   _download() {
-    if (this.cam.other) return download(`${eventVideo(this._video)}?save`); // its video is a file already
+    if (this.cam.film) return download(`${eventVideo(this._video)}?save`); // its video is a file already
     const { head } = this;
     const newest = Date.now() - NEWEST_MS;
     const seen = this._during;
@@ -521,6 +528,16 @@ export class HcCamera extends LitElement {
     clearTimeout(this._toastTimer);
     this._toast = { text, bad };
     this._toastTimer = setTimeout(() => (this._toast = null), ms);
+  }
+
+  _reolink() {
+    const { cam, head } = this;
+    window.top.location.assign(reolinkLink(reolinkUid(cam), cam.nvr, head.live ? Date.now() : head.now()));
+  }
+
+  /** Since when (ms) what is on the screen is being recorded, or 0. (The recorder's cameras always are.) */
+  get _filming() {
+    return this.watch.since || (this.head.live && this.house.recording(this.camera)) || 0;
   }
 
   // ── another camera, full screen ─────────────────────────────────────
@@ -621,14 +638,16 @@ export class HcCamera extends LitElement {
     const [w, h] = c.cells["2"];
     const rec = this.stage?.rec;
     const past = this.house.can.track && !!c.past;
-    const picture = c.other && !head.live && this._picked && !this._picked.video ? eventThumb(this._picked) : "";
-    const playing = !this._plays || head.live || (c.other && !this._video) ? null : rec?.state === "playing" || rec?.state === "starting";
+    const seen = this._picked;
+    const picture = seen && !head.live && (c.film ? !seen.video : seen.files && rec?.state === "error") ? eventPicture(seen) : "";
+    const playing = !this._plays || head.live || (c.film && !this._video) ? null : rec?.state === "playing" || rec?.state === "starting";
     return html`
       <div class="bar">
         <button @click=${() => (this.full && !this._sideways ? this._leaveFull() : this._close())} aria-label=${this.full && !this._sideways ? "Leave full screen" : "Back"}>${icon(this.answer ? mdiClose : mdiChevronLeft)}</button>
         <h1>${c.name}</h1>
-        ${!this.answer && tellable(this.house, c).length ? bell(this.house, this.hass, { camera: c, cls: "bell" }) : nothing}
-        ${this.watch.since ? html`<span class="rec" role="img" aria-label="Being recorded"><i></i>REC<b>${span((Date.now() - this.watch.since) / 1000)}</b></span>` : nothing}
+        ${this._filming ? html`<span class="rec" role="img" aria-label="Being recorded"><i></i>REC<b>${span((Date.now() - this._filming) / 1000)}</b></span>` : nothing}
+        ${!this.answer && (c.timer || tellable(this.house, c).length) ? bell(this.house, this.hass, { camera: c, cls: "bell" }) : nothing}
+        ${canOpenReolink(c) ? html`<button @click=${this._reolink} aria-label="Open this moment in the Reolink app" title="Open in Reolink">${icon(mdiOpenInApp)}</button>` : nothing}
       </div>
       <div class="body" @scroll=${this._scrolled}>
         <div class="main">
@@ -654,7 +673,7 @@ export class HcCamera extends LitElement {
       ${this._cut ? html`<hc-cut .hass=${this.hass} .house=${this.house} .camera=${c} .from=${this._cut.from} .to=${this._cut.to} .quality=${memory.quality} .sound=${this._sound} .turn=${this._turn} @hc-close=${this._cutClosed}></hc-cut>` : nothing}
       ${chooser(this)}
       ${this._ask === "siren" ? html`<hc-sheet label="Sound the siren?" @hc-close=${() => (this._ask = "")}>
-        <p class="ask">${c.name}, for ${SIREN_S} seconds.</p>
+        <p class="ask">${c.name}, for ${SIREN_S} seconds. ${script.says}</p>
         <div class="btns"><button class="btn" @click=${() => this.renderRoot.querySelector("hc-sheet").close()}>Cancel</button><button class="btn red" @click=${this._sound10}>${icon(mdiAlarmLight)}Sound it</button></div>
       </hc-sheet>` : nothing}
       ${this._toast ? html`<div class="toast ${this._toast.bad ? "bad" : ""}" role="status">${this._toast.text}</div>` : nothing}
@@ -678,7 +697,7 @@ export class HcCamera extends LitElement {
       ${c.talk ? this._act(talk.state === "connecting" ? "Calling" : talk.state === "on" ? "Mute" : "Talk", mdiMicrophone, () => this._toggleTalk(), { cls: `talk ${talk.state === "on" ? "on" : talk.state === "connecting" ? "busy" : ""}`, label: talk.state === "on" ? "Turn the microphone off" : "Talk" }) : nothing}
       ${this._act("Sound", this._sound ? mdiVolumeHigh : mdiVolumeOff, () => this._setSound(!this._sound), { cls: this._sound ? "on" : "", label: this._sound ? "Turn the sound off" : "Turn the sound on" })}
       ${this._act("Photo", mdiCamera, () => this._photo(), { label: "Save this picture" })}
-      ${this._plays && (!c.other || this._video) ? this._act("Download", mdiDownload, () => this._download(), { label: "Download a part of the recording" }) : nothing}
+      ${this._plays && (!c.film || this._video) ? this._act("Download", mdiDownload, () => this._download(), { label: "Download a part of the recording" }) : nothing}
       ${light ? this._act("Light", light.state === "on" ? mdiFlashlight : mdiFlashlightOff, () => this._light(), { cls: light.state === "on" ? "lit" : "", label: light.state === "on" ? "Turn the light off" : "Turn the light on", disabled: light.state === "unavailable" }) : nothing}
       ${siren ? this._act(sounding ? "Stop" : "Siren", mdiAlarmLight, () => this._sirenTap(), { cls: `siren ${sounding ? "red" : ""}`, label: sounding ? "Stop the siren" : "Siren (asks first)", disabled: siren.state === "unavailable" }) : nothing}
       ${this._act("Full", this.full ? mdiFullscreenExit : mdiFullscreen, () => this.toggleFull(), { label: this.full ? "Leave full screen" : "Full screen" })}

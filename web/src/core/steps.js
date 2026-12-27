@@ -23,9 +23,13 @@ export function steps(house, around, secure) {
   const here = rings.filter(({ id }) => house.others.includes(id));
   const out = [];
   const add = (id, title, text, button = "") => out.push({ id, title, text, button });
-  if (!house.phones.length) add("phones", "Messages on your phone", "Install the Home Assistant app on it and log in there. Then it can be chosen here.");
-  else if (!house.phones.some((p) => p.on)) add("phones", "Messages on your phone", "With a picture when a camera sees somebody, and with Answer when somebody rings.", "Choose");
-  if (!rings.length) add("ring", "Ring cameras", "A Ring doorbell shows here too once Home Assistant has it: live, with talk, light and siren.", "Add Ring");
+  const told = house.cameras.some((c) => c.timer); // by their own automations
+  if (!told && !house.phones.length) add("phones", "Messages on your phone", "Install the Home Assistant app on it and log in there. Then it can be chosen here.");
+  else if (!told && !house.phones.some((p) => p.on)) add("phones", "Messages on your phone", "With a picture when a camera sees somebody, and with Answer when somebody rings.", "Choose");
+  if (!rings.length) {
+    const streamed = house.cameras.some((c) => c.film); // from their own go2rtc
+    if (!streamed) add("ring", "Ring cameras", "A Ring doorbell shows here too once Home Assistant has it: live, with talk, light and siren.", "Add Ring");
+  }
   else if (!here.length) add("show", "Your Ring cameras", rings.map((r) => r.name).join(", "), "Show them");
   else {
     if (!talk) add("talk", "Talk through your Ring cameras", "Home Assistant keeps its two-way audio off until somebody wants it.", "Switch on");

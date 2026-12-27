@@ -42,4 +42,4 @@ jobs:
       - run: npm test
       - run: npm run build
       - name: The page in the repository is the one its source makes
-        run: git diff --exit-code -- ../nvr_timeline/app/static
+        run: git diff --exit-code -- ../nvr_timeline/app/static ../dashboard

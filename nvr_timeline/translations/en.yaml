@@ -25,10 +25,28 @@ configuration:
     description: "After the first start, the time track and the list of what the cameras saw are filled in from the recorder, this many days back. A day takes about 4 minutes per camera. 0: it begins now."
   videos_gb:
     name: Room for videos (GB)
-    description: "For cameras that come from Home Assistant with Ring-MQTT: how much their videos may take here. When there are too many, what somebody only watched live goes first, then the oldest. The recorder's own recordings stay on the recorder."
+    description: "For cameras that aren't the recorder's, from Home Assistant with Ring-MQTT or from your own go2rtc: how much their videos may take here. When there are too many, what somebody only watched live goes first, then the oldest. The recorder's own recordings stay on the recorder."
   cameras:
     name: Single cameras
-    description: "Not needed. For a camera that hangs on its side (rotate), needs another name, or shouldn't be on the page (hidden). The channel is its number on the recorder, from 1."
+    description: "Not needed. For a camera that hangs on its side (rotate), needs another name, or shouldn't be on the page (hidden). The channel is its number on the recorder, from 1. For everything else see the documentation, \"Together with what you have\"."
+  go2rtc_address:
+    name: Your own go2rtc
+    description: "Only if you run one: its host name or address. Cameras that name a stream of it (stream) are shown from there."
+  go2rtc_username:
+    name: Its user
+    description: If it asks for a login.
+  go2rtc_password:
+    name: Its password
+    description: It stays in this app's options and is never written to a log.
+  clips:
+    name: Photos and clips of your own automations
+    description: "If your automations save them in media/snapshots (documentation): they are the list of what happened then, instead of the recorder's."
+  siren_script:
+    name: Script for the sirens
+    description: "A script of yours that sounds them, instead of this app. It gets the camera (or \"all\") and the seconds (0: stop)."
+  api_token:
+    name: Token for your automations
+    description: "At least 32 characters. With it, your own scripts and apps can ask for clips and frames (documentation)."
   log_level:
     name: Log
     description: How much it writes down.

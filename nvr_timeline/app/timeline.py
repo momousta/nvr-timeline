@@ -21,11 +21,11 @@ LEAST_FREE = 2_000_000_000  # bytes that stay free on Home Assistant's disk
 
 
 class Timeline:
-    """`url(camera id)`: where a camera's Low stream is read."""
+    """`url(camera id)`: where a camera's Low stream is read. `clips`: something may ask for the last seconds of it (recent.py)."""
 
-    def __init__(self, root: Path, keep_days: int, past_days: int, reader: KeyReader, url: Callable[[str], str]) -> None:
+    def __init__(self, root: Path, keep_days: int, past_days: int, reader: KeyReader, url: Callable[[str], str], clips: bool = False) -> None:
         self.on = keep_days > 0
-        self.root, self._url = root, url
+        self.root, self._url, self._clips = root, url, clips
         self.store = Store(root, keep_days)
         self.past = Past(self.store, reader, min(past_days, keep_days))
         self.taps: dict[str, Tap] = {}
@@ -53,20 +53,20 @@ class Timeline:
             await asyncio.to_thread(self.store.tick, None, True)
 
     async def use(self, cameras: list[Camera]) -> None:
-        """These are the cameras now."""
+        """These are the cameras now. Only the recorder's are read live: another one may sleep, and would wake up for it."""
         if not self.on:
             return
         self._cameras = {c.id: c for c in cameras}
         self.also(self._more)
-        self.past.cams = cameras
+        self.past.cams = cameras = [c for c in cameras if c.channel is not None]
         for cid, tap in list(self.taps.items()):
             new = self._cameras.get(cid)
-            if new is None or (new.cell, new.rotate, new.low_url) != (tap.cam.cell, tap.cam.rotate, tap.cam.low_url):
+            if new is None or (new.cell, new.rotate, new.low_url, new.own) != (tap.cam.cell, tap.cam.rotate, tap.cam.low_url, tap.cam.own):
                 tap.stop()
                 del self.taps[cid]
         for c in cameras:
             if c.id not in self.taps:
-                self.taps[c.id] = Tap(c, self._url(c.id), self.store)
+                self.taps[c.id] = Tap(c, self._url(c.id), self.store, self._clips)
                 self.taps[c.id].start()
                 await asyncio.sleep(0.5)  # one new connection to the recorder at a time
 
