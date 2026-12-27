@@ -1,0 +1,49 @@
+name: NVR Timeline
+version: "0.6.0"
+slug: nvr_timeline
+url: https://github.com/momousta/nvr-timeline
+stage: experimental
+description: "Every camera of a Reolink recorder on one page: live, back through time by sliding, its recordings from any moment, and what the cameras saw."
+arch:
+  - aarch64
+  - amd64
+startup: application
+boot: auto
+init: false
+timeout: 20
+# Its page opens in Home Assistant only, for whoever is logged in there. No port, no access to Home Assistant or its files:
+# apparmor.txt names what it may open.
+ingress: true
+ingress_port: 8099
+panel_icon: mdi:cctv
+panel_title: Cameras
+panel_admin: false
+watchdog: http://[HOST]:8099/api/health
+# The pictures are only a quick way through the recorder's own recordings: never in a backup.
+backup_exclude:
+  - "timeline/*"
+# Empty (null) means: Home Assistant asks for it before the first start. `cameras` has to be here: a list that is in the
+# schema only counts as missing, and then nobody can save the form.
+options:
+  address: null
+  username: admin
+  password: null
+  keep_days: 30
+  past_days: 7
+  cameras: []
+  log_level: info
+schema:
+  address: str
+  username: str
+  password: password
+  keep_days: int(0,90)
+  past_days: int(0,30)
+  https: bool?
+  port: port?
+  media_port: port?
+  cameras:
+    - channel: int(1,64)
+      name: str?
+      rotate: list(90|180|270)?
+      hidden: bool?
+  log_level: list(debug|info|warning)

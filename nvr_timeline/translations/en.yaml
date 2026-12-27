@@ -1,0 +1,31 @@
+configuration:
+  address:
+    name: The recorder's address
+    description: "Its address in your network, for example 192.168.1.20. In the Reolink app: the recorder's settings, Network."
+  username:
+    name: User
+    description: The recorder's user, as in the Reolink app (often "admin"). A user of its own works too.
+  password:
+    name: Password
+    description: That user's password. It stays in this app's options and is never written to a log.
+  https:
+    name: Ask over https
+    description: Only when the recorder's http port is off.
+  port:
+    name: Port
+    description: Only when it isn't the usual one (80, or 443 with https).
+  media_port:
+    name: Media port
+    description: Only when it isn't 9000. Talk, the siren and recordings use it.
+  keep_days:
+    name: Days of pictures
+    description: "How long the pictures of the time track are kept: one every 10 seconds for a week, every minute for two weeks, every 5 minutes for the rest. A camera takes about 0.7 GB, one with two lenses twice that. 0: no time track."
+  past_days:
+    name: Days to fill in
+    description: "After the first start, the time track and the list of what the cameras saw are filled in from the recorder, this many days back. A day takes about 4 minutes per camera. 0: it begins now."
+  cameras:
+    name: Single cameras
+    description: "Not needed. For a camera that hangs on its side (rotate), needs another name, or shouldn't be on the page (hidden). The channel is its number on the recorder, from 1."
+  log_level:
+    name: Log
+    description: How much it writes down.

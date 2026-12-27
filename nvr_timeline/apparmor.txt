@@ -1,0 +1,30 @@
+#include <tunables/global>
+
+# What this add-on may touch. Whatever isn't named here is refused, also to somebody who broke into it.
+profile nvr_timeline flags=(attach_disconnected,mediate_deleted) {
+  #include <abstractions/base>
+
+  network inet stream,
+  network inet6 stream,
+  network inet dgram,
+  network inet6 dgram,
+  network netlink raw,
+  network unix stream,
+
+  # Its program with go2rtc, and a shell for a look inside (held by the same rules).
+  / r,
+  /app/{,**} r,
+  /usr/** mrix,
+  /lib/** mrix,
+  /bin/** mrix,
+  /sbin/** mrix,
+  /etc/{,**} r,
+  /tmp/{,**} rwk,
+  @{PROC}/{,**} r,
+  /sys/{,**} r,
+
+  # Its options, and the pictures of the time track. Of Home Assistant's folders it has none.
+  /data/options.json r,
+  /data/ r,
+  /data/timeline/{,**} rwk,
+}

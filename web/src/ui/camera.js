@@ -1,0 +1,589 @@
+/**
+ * <hc-camera>: one camera: picture, talk and the other buttons, the time track, what happened. Slide the track to look
+ * back; at rest the recording plays by itself. Swipe the picture for the next camera. Full screen is this same view with the
+ * picture filling it.
+ *
+ * Properties: hass, house, head, camera (id), first (an event to open with).
+ * Events: hc-close, hc-camera { id } (swiped to another one).
+ */
+import { LitElement, css, html, nothing } from "lit";
+import {
+  mdiAlarmLight, mdiCamera, mdiChevronLeft, mdiDownload, mdiFlashlight, mdiFlashlightOff, mdiFullscreen, mdiFullscreenExit,
+  mdiMicrophone, mdiVolumeHigh, mdiVolumeOff,
+} from "@mdi/js";
+
+import { NEWEST_MS, cuts, cutting } from "../core/cut.js";
+import { describe } from "../core/kinds.js";
+import { savePicture } from "../core/record.js";
+import { silence, sirenOn, soundSiren } from "../core/siren.js";
+import { Talk } from "../core/talk.js";
+import { TurnWatcher, portraitScreen } from "../util/landscape.ts";
+import { icon } from "./icon.js";
+import { chips, chooser, eventList, lowHigh, openCalendar, pressed, whenLine, writeMoment } from "./parts.js";
+import { look } from "./style.js";
+import "./cut.js";
+import "./sheet.js";
+import "./stage.js";
+import "./track.js";
+
+const REST_MS = 300; // at rest this long, the recording starts
+const UI_MS = 3500; // full screen: the buttons hide after this
+const AWAY_MS = 15_000; // out of sight this long: a talk ends
+const SIREN_S = 10;
+const PAGE = 24;
+const memory = { quality: "sub" };
+
+export class HcCamera extends LitElement {
+  static properties = {
+    hass: { attribute: false },
+    house: { attribute: false },
+    head: { attribute: false },
+    camera: { type: String },
+    first: { attribute: false },
+    full: { type: Boolean, reflect: true },
+    _ui: { type: Boolean, reflect: true, attribute: "ui" },
+    _turn: { state: true },
+    _toast: { state: true },
+    _limit: { state: true },
+    _sound: { state: true },
+    _ask: { state: true },
+    _choosing: { state: true },
+    _cut: { state: true },
+  };
+
+  static styles = [look, css`
+    :host { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--bg); overflow: hidden; container: hc / size; }
+    .bar { flex: none; display: flex; align-items: center; gap: 4px; height: 48px; padding: 0 6px; }
+    .bar h1 { flex: 1; min-width: 0; margin: 0; font-size: 18px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .bar button { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; }
+    .body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 10px calc(16px + env(safe-area-inset-bottom)); scrollbar-width: thin; scrollbar-color: #3a4049 transparent; }
+    .pic { position: relative; margin: 0 -10px; }
+    hc-stage { width: 100%; aspect-ratio: var(--shape); max-height: min(58cqh, 100cqw * 1.2); }
+    .acts { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; padding: 6px 0 10px; }
+    .act { display: grid; justify-items: center; gap: 5px; font-size: 12px; font-weight: 500; color: #c9d0d9; min-width: 0; }
+    .act > span { position: relative; width: 46px; height: 46px; border-radius: 50%; background: var(--card); color: #fff; display: grid; place-items: center; transition: background 0.15s; }
+    .act.on > span { background: #fff; color: #101214; }
+    .act.lit > span { background: var(--on); color: #101214; }
+    .act.red > span { background: var(--live); color: #fff; }
+    .act:disabled { opacity: 0.35; cursor: default; }
+    .act.busy > span::after { content: ""; position: absolute; inset: -3px; border-radius: 50%; border: 2.5px solid transparent; border-top-color: var(--accent); animation: spin 0.8s linear infinite; }
+    .act.talk.on > span { box-shadow: 0 0 0 calc(var(--level, 0) * 12px) rgba(78,161,255,.45); background: var(--accent); color: #fff; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @keyframes pulse { from { box-shadow: 0 0 0 0 rgba(229,72,77,.7); } to { box-shadow: 0 0 0 10px rgba(229,72,77,0); } }
+    .act.siren.red > span { animation: pulse 0.8s ease-out infinite; }
+    hc-track { border-radius: 12px; overflow: hidden; margin-bottom: 10px; }
+    .chips { margin-bottom: 10px; }
+
+    /* Wide screens: what happened beside the picture. */
+    @container hc (min-width: 900px) and (min-height: 480px) {
+      .body { display: grid; grid-template-columns: minmax(0, 1fr) 360px; grid-template-rows: auto 1fr; gap: 0 20px; padding: 0 20px 16px; overflow: hidden; }
+      .main { overflow-y: auto; scrollbar-width: none; grid-row: 1 / 3; }
+      .side { overflow-y: auto; grid-row: 1 / 3; scrollbar-width: thin; scrollbar-color: #3a4049 transparent; }
+      .pic { margin: 0; border-radius: 14px; overflow: hidden; }
+      hc-stage { max-height: calc(100cqh - 48px - 44px - 88px - 114px - 20px); }
+      .acts { max-width: 640px; margin: 0 auto; }
+      .bar { padding: 0 14px; }
+    }
+
+    /* Full screen: the same parts, laid over the picture. */
+    :host([full]) { background: #000; }
+    :host([full]) .body { position: absolute; inset: 0; display: block; padding: 0; overflow: hidden; }
+    :host([full]) .main { position: absolute; inset: 0; overflow: hidden; }
+    :host([full]) .pic { position: absolute; inset: 0; margin: 0; border-radius: 0; }
+    :host([full]) hc-stage { position: absolute; inset: 0; width: 100%; height: 100%; max-height: none; aspect-ratio: auto; }
+    :host([full]) .side { display: none; }
+    :host([full]) .bar { position: absolute; z-index: 3; top: 0; left: 0; right: 0; padding: env(safe-area-inset-top) 10px 0; background: linear-gradient(rgba(0,0,0,.6), transparent); text-shadow: 0 1px 5px #000; }
+    :host([full]) .under { position: absolute; z-index: 2; left: 0; right: 0; bottom: 0; padding: 26px 14px calc(8px + env(safe-area-inset-bottom)); background: linear-gradient(transparent, rgba(0,0,0,.78) 45%); display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 14px; align-items: center; }
+    :host([full]) .when { grid-column: 2; min-height: 36px; }
+    :host([full]) hc-track { grid-column: 2; height: 74px; margin: 0; opacity: 0.94; }
+    :host([full]) .acts { grid-row: 1 / 3; grid-column: 1; grid-auto-flow: row; grid-template-columns: repeat(4, 1fr); padding: 0; gap: 8px; }
+    :host([full]) .act { font-size: 0; gap: 0; }
+    :host([full]) .act > span { width: 40px; height: 40px; background: rgba(40,44,51,.8); }
+    :host([full]) .act.on > span { background: #fff; }
+    :host([full]) .act.lit > span { background: var(--on); }
+    :host([full]) .act.red > span { background: var(--live); }
+    :host([full]) .pill, :host([full]) .round, :host([full]) .seg { background: rgba(40,44,51,.8); }
+    :host([full]) .pill.live { background: var(--live); }
+    :host([full]) .bar, :host([full]) .under { transition: opacity 0.2s; }
+    :host([full]:not([ui])) .bar, :host([full]:not([ui])) .under { opacity: 0; pointer-events: none; }
+    @container hc (max-width: 520px) {
+      :host([full]) .under { grid-template-columns: 1fr; }
+      :host([full]) .when, :host([full]) hc-track, :host([full]) .acts { grid-column: 1; grid-row: auto; }
+      :host([full]) .acts { grid-auto-flow: column; grid-template-columns: none; padding-top: 8px; }
+    }
+
+    .ask { margin: 2px 2px 18px; font-size: 15px; color: #c9d0d9; }
+    .tapsound { position: absolute; inset: 0; z-index: 3; display: grid; place-content: center; justify-items: center; gap: 10px; background: rgba(0,0,0,.45); width: 100%; font-size: 17px; font-weight: 600; }
+    .tapsound svg { width: 52px; height: 52px; }
+    .flash { position: absolute; inset: 0; background: #fff; pointer-events: none; animation: flash 0.35s forwards; }
+    @keyframes flash { to { opacity: 0; } }
+  `];
+
+  constructor() {
+    super();
+    this.full = false;
+    this._ui = true;
+    this._turn = 0;
+    this._toast = null;
+    this._limit = PAGE;
+    this._sound = false;
+    this._ask = "";
+    this._picked = null; // an event that was opened: its recording plays
+    this._cut = null; // the download page is open: { from, to } it began with
+    this.talk = new Talk(() => this._talkChanged(), () => this._setSound(true)); // you want to hear the answer
+    this._turning = new TurnWatcher(() => this._layout());
+    this._onFull = () => {
+      if (!document.fullscreenElement && this._native) this._leaveFull();
+    };
+    this._onScreen = () => this._layout();
+    // Locked, or in another app, and forgotten: the talk ends, and coming back hours later opens no microphone. A phone may
+    // not run the timer meanwhile, so the time away is also checked on return.
+    this._onHidden = () => {
+      clearTimeout(this._away);
+      if (this.talk.state === "idle" && !this.talk.held) return;
+      const since = this._hiddenAt;
+      this._hiddenAt = document.hidden ? Date.now() : 0;
+      if (document.hidden) this._away = setTimeout(() => this.talk.release(), AWAY_MS);
+      else if (since && Date.now() - since > AWAY_MS) this.talk.release();
+    };
+  }
+
+  get cam() {
+    return this.house?.byId.get(this.camera);
+  }
+
+  get stage() {
+    return this.renderRoot?.querySelector("hc-stage");
+  }
+
+  /** It has recordings here. (A camera of Home Assistant's has none.) */
+  get _plays() {
+    return this.house.can.play && !!this.cam && !this.cam.other;
+  }
+
+  connectedCallback() {
+    super.connectedCallback();
+    document.addEventListener("fullscreenchange", this._onFull);
+    document.addEventListener("visibilitychange", this._onHidden);
+    window.addEventListener("resize", this._onScreen);
+    this._leave = this.house.use();
+    this._subs = [
+      this.head.changed.on((h) => this._moved(h)),
+      this.head.rested.on(() => this._rested()),
+      this.house.changed.on((what) => what !== "picture" && this.requestUpdate()),
+      cuts.on((cut) => this._cutDone(cut)),
+    ];
+    this._second = setInterval(() => this._everySecond(), 500);
+  }
+
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    document.removeEventListener("fullscreenchange", this._onFull);
+    document.removeEventListener("visibilitychange", this._onHidden);
+    clearTimeout(this._away);
+    window.removeEventListener("resize", this._onScreen);
+    this._subs.forEach((off) => off());
+    this._leave();
+    clearInterval(this._second);
+    this._settle();
+    this.talk.release();
+    this._leaveFull();
+  }
+
+  firstUpdated() {
+    this.house.want(this.head.now());
+    if (this.first) this.openEvent(this.first);
+    else if (!this.head.live) this._rested();
+    this._write();
+    this._layout();
+  }
+
+  updated(changed) {
+    if (changed.has("camera") && changed.get("camera")) {
+      this._mute();
+      this._limit = PAGE;
+      this.uncover();
+      if (!this.head.live) this._rested();
+    }
+    this._write();
+  }
+
+  // ── the moment ──────────────────────────────────────────────────────
+
+  _moved(h) {
+    if (h.moving) {
+      this._settle();
+      this._picked = null;
+      const d = new Date(h.t).getDate();
+      if (d !== this._day) {
+        this._day = d;
+        this.house.want(h.t);
+        this._limit = PAGE;
+        this.requestUpdate();
+      }
+      if (this.full) this._showUi();
+    }
+    if (h.live !== this._wasLive) {
+      this._wasLive = h.live;
+      this.requestUpdate();
+    }
+    this._write();
+  }
+
+  _write() {
+    const e = this._during;
+    writeMoment(this.renderRoot, this.head, this.hass?.locale, e ? describe(e.kind).name : "");
+  }
+
+  /** The event that was opened, while its moment is on screen, or null. */
+  get _during() {
+    const e = this._picked;
+    const t = this.head.now();
+    return e && !this.head.live && t > e.t - 1500 && t < e.t + e.s * 1000 ? e : null;
+  }
+
+  /** The track came to rest: live, or the recording from there. */
+  _rested() {
+    this._settle();
+    this.requestUpdate();
+    const { head } = this;
+    if (this._plays && !head.live && !this._cut) this._settle(() => !head.live && !head.moving && this.stage?.play(head.t, memory.quality));
+  }
+
+  /** Do this once the track has been at rest for a moment; without `fn`: not after all. */
+  _settle(fn) {
+    clearTimeout(this._restTimer);
+    this._restTimer = fn ? setTimeout(() => {
+      this._restTimer = 0;
+      fn();
+    }, REST_MS) : 0;
+  }
+
+  _everySecond() {
+    const { head, stage } = this;
+    const rec = stage?.rec;
+    if (!head.live && !head.moving && !this._restTimer && rec?.state === "playing") head.set(rec.clock()); // the track runs with it (a jump that hasn't begun yet stays)
+    else if (head.live) this._write();
+    if (rec?.state === "error" && rec.error.code === "no_recording" && !head.live && head.t > Date.now() - 45e3) head.goLive();
+  }
+
+  goLive() {
+    this._picked = null;
+    this.head.goLive();
+  }
+
+  jump(t) {
+    this._picked = null;
+    this.house.want(t);
+    this.head.go(t);
+  }
+
+  pickDay() {
+    openCalendar(this);
+  }
+
+  filtersChanged() {
+    this.requestUpdate();
+    this.renderRoot.querySelector("hc-track")?.redraw();
+  }
+
+  /** An event is its recording, from its beginning. */
+  openEvent(e) {
+    this.jump(e.t);
+    this._picked = e;
+    this.requestUpdate();
+  }
+
+  _play() {
+    const { rec } = this.stage;
+    if (rec && ["playing", "paused"].includes(rec.state)) rec.toggle();
+    else this.stage.play(this.head.t, memory.quality);
+  }
+
+  /** 10 s back or on (a jump that hasn't begun yet: from where it goes). */
+  _skip(s) {
+    const from = (!this._restTimer && this.stage.rec?.clock()) || this.head.now();
+    this.jump(Math.min(Date.now(), from + s * 1000));
+  }
+
+  _quality(q) {
+    memory.quality = q;
+    this.requestUpdate();
+    if (this._plays && !this.head.live) this.stage.play(this.stage.rec?.clock() || this.head.t, q);
+  }
+
+  // ── the buttons ─────────────────────────────────────────────────────
+
+  _talkChanged() {
+    const { talk } = this;
+    this.stage?.duck(talk.state === "on" && talk.speaking);
+    if (talk.state === "error") this._say(talk.message, true, 6000);
+    clearInterval(this._levels);
+    if (talk.state === "on") this._levels = setInterval(() => {
+      for (const el of this.renderRoot.querySelectorAll(".act.talk")) el.style.setProperty("--level", Math.min(1, talk.level * 9).toFixed(2));
+    }, 80);
+    this.requestUpdate();
+  }
+
+  _toggleTalk() {
+    if (this._talking) {
+      this._mute();
+      return;
+    }
+    if (!this.head.live) this.goLive();
+    // Its microphone, then the sound: in this order it is a call's sound (core/talk.js).
+    this.talk.start(this.cam, this.cam.other ? this.stage.live : null);
+  }
+
+  get _talking() {
+    return this.talk.state === "on" || this.talk.state === "connecting";
+  }
+
+  /** They don't hear us any more; we go on hearing them. */
+  _mute() {
+    if (this._sound) this.talk.stop();
+    else this.talk.release();
+  }
+
+  _setSound(on) {
+    this._sound = on;
+    if (!on && !this._talking) this.talk.release();
+    if (this.stage) {
+      this.stage.sound = on;
+      this.stage._volume();
+      if (on) this.stage.unblock();
+    }
+  }
+
+  async _photo() {
+    const s = this.stage?.shot();
+    if (!s) return this._say("There is no picture yet.", true);
+    this._flash = true;
+    this.requestUpdate();
+    setTimeout(() => {
+      this._flash = false;
+      this.requestUpdate();
+    }, 350);
+    try {
+      this._say(`Saved: ${await savePicture(this.hass, this.cam, s.canvas, s.ms)}`);
+    } catch (err) {
+      this._say(`Not saved: ${err.message}`, true);
+    }
+  }
+
+  /** The page to download a part of the recording, around what is on screen. */
+  _download() {
+    const { head } = this;
+    const newest = Date.now() - NEWEST_MS;
+    const seen = this._during;
+    const [from, to] = seen ? [seen.t, seen.t + Math.max(10, seen.s) * 1000] : head.live ? [newest - 60e3, newest] : [head.t - 10e3, head.t + 20e3];
+    const late = Math.max(0, to - newest);
+    const s = (ms) => Math.floor(ms / 1000) * 1000;
+    this.talk.release();
+    this._settle();
+    this.stage.rec?.stop();
+    this._cut = { from: s(from - late), to: s(to - late) };
+  }
+
+  /** Something else is to be shown here: what lies over the camera goes. */
+  uncover() {
+    this._cut = null;
+    this._ask = "";
+  }
+
+  /** Back from it: the recording goes on where it was. */
+  _cutClosed() {
+    this._cut = null;
+    if (cutting()) this._say("It downloads by itself when it's ready.", false, 4500);
+    if (!this.head.live) this._rested();
+  }
+
+  _cutDone(cut) {
+    if (cut.state === "done") this._say(`Saved: ${cut.file}`, false, 4500);
+    else if (cut.state === "error" && !this._cut) this._say(`Not downloaded: ${cut.error}`, true, 6000);
+  }
+
+  _light() {
+    const id = this.cam.light;
+    const on = this.hass.states[id]?.state === "on";
+    if (!this.head.live) this.goLive(); // it is lit now, not then
+    this.hass.callService("light", on ? "turn_off" : "turn_on", { entity_id: id }).catch((e) => this._say(`Light: ${e.message}`, true));
+  }
+
+  /** It asks first: a stray tap must not wake the street. */
+  _sirenTap() {
+    if (!sirenOn(this.hass, this.cam)) this._ask = "siren";
+    else silence(this.hass, [this.cam]).catch((e) => this._say(`Siren: ${e.message}`, true));
+  }
+
+  _sound10() {
+    this.renderRoot.querySelector("hc-sheet").close();
+    if (!this.head.live) this.goLive();
+    soundSiren(this.hass, [this.cam], SIREN_S).catch((e) => this._say(`Siren: ${e.message}`, true));
+  }
+
+  _say(text, bad = false, ms = 3000) {
+    clearTimeout(this._toastTimer);
+    this._toast = { text, bad };
+    this._toastTimer = setTimeout(() => (this._toast = null), ms);
+  }
+
+  // ── another camera, full screen ─────────────────────────────────────
+
+  _swipe(dir) {
+    const all = this.house.cameras;
+    const at = all.findIndex((c) => c.id === this.camera);
+    const next = all[((at < 0 ? (dir > 0 ? -1 : 0) : at) + dir + all.length) % all.length];
+    this._picked = null;
+    this.camera = next.id;
+    this.dispatchEvent(new CustomEvent("hc-camera", { detail: { id: next.id }, bubbles: true, composed: true }));
+  }
+
+  async toggleFull() {
+    if (this.full && !this._sideways) {
+      this._leaveFull();
+      return;
+    }
+    this._sideways = false;
+    this.full = true;
+    this._showUi();
+    this._turning.start();
+    this._layout();
+    try {
+      // The whole document, so full screen stays while the camera changes.
+      await document.documentElement.requestFullscreen({ navigationUI: "hide" });
+      this._native = true;
+      await screen.orientation.lock(this._upright() ? "portrait" : "landscape");
+      this._locked = true;
+    } catch {
+      // Not allowed here (an iPhone, the app's own page): the view covers the window, and turns itself.
+    }
+    this._layout();
+  }
+
+  _leaveFull() {
+    if (!this.full && !this._native) return;
+    this.full = false;
+    this._turn = 0;
+    this._turning.stop();
+    clearTimeout(this._uiTimer);
+    this._ui = true;
+    if (this._locked) screen.orientation.unlock();
+    if (this._native && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    this._locked = this._native = false;
+    this._layout();
+  }
+
+  _upright() {
+    const [w, h] = this.cam?.cells["2"] || [16, 9];
+    return h > w;
+  }
+
+  /**
+   * A phone held sideways has no room for anything but the picture: the full screen layout, by itself.
+   * Full screen on an upright phone that won't turn its screen: the view turns instead.
+   */
+  _layout() {
+    const sideways = window.innerWidth > window.innerHeight && window.innerHeight < 500;
+    if (sideways && !this.full) {
+      this.full = this._sideways = true;
+      this._showUi();
+    } else if (!sideways && this._sideways && !this._native) this.full = this._sideways = false;
+    const turn = this.full && portraitScreen() && !this._upright() ? this._turning.turn : 0;
+    this._turn = turn;
+    const s = this.style;
+    if (turn) {
+      s.cssText = `inset:auto;left:50%;top:50%;width:${window.innerHeight}px;height:${window.innerWidth}px;transform:translate(-50%,-50%) rotate(${turn}deg)`;
+    } else s.cssText = "";
+  }
+
+  _showUi() {
+    this._ui = true;
+    clearTimeout(this._uiTimer);
+    if (this.full) this._uiTimer = setTimeout(() => this.full && this.talk.state === "idle" && !this.head.moving && (this._ui = false), UI_MS);
+  }
+
+  _tapped() {
+    if (this.full) this._ui ? (this._ui = false) : this._showUi();
+    else if (!this.head.live && this.stage.rec?.status) this.stage.rec.toggle();
+  }
+
+  _scrolled(e) {
+    const el = e.target;
+    if (this._more && el.scrollTop + el.clientHeight > el.scrollHeight - 600) {
+      this._limit += PAGE;
+      this._more = false;
+    }
+  }
+
+  // ── drawing it ──────────────────────────────────────────────────────
+
+  render() {
+    const c = this.cam;
+    if (!c || !this.hass) return html`<div class="bar"><button @click=${this._close} aria-label="Close">${icon(mdiChevronLeft)}</button><h1>${this.house?.problem || ""}</h1></div>`;
+    const { head } = this;
+    const [w, h] = c.cells["2"];
+    const rec = this.stage?.rec;
+    const past = this.house.can.track && !c.other;
+    const playing = !this._plays || head.live ? null : rec?.state === "playing" || rec?.state === "starting";
+    return html`
+      <div class="bar">
+        <button @click=${() => (this.full && !this._sideways ? this._leaveFull() : this._close())} aria-label=${this.full && !this._sideways ? "Leave full screen" : "Back"}>${icon(mdiChevronLeft)}</button>
+        <h1>${c.name}</h1>
+      </div>
+      <div class="body" @scroll=${this._scrolled}>
+        <div class="main">
+          <div class="pic" style="--shape:${w}/${h}">
+            <hc-stage big .hass=${this.hass} .house=${this.house} .head=${head} .camera=${c} .quality=${memory.quality} .sound=${this._sound} .turn=${this._turn} .asleep=${!!this._cut}
+              ?cover=${false} @hc-swipe=${(e) => this._swipe(e.detail.dir)} @hc-tap=${this._tapped} @hc-state=${() => this.requestUpdate()}
+              @hc-skip=${(e) => this._skip(e.detail.s)}></hc-stage>
+            ${this._flash ? html`<div class="flash"></div>` : nothing}
+            ${this._sound && head.live && this.stage?.live?.blocked ? html`<button class="tapsound" @click=${() => this._setSound(true)}>${icon(mdiVolumeOff)}Tap to hear</button>` : nothing}
+          </div>
+          <div class="under">
+            ${whenLine(this, { playing, onPlay: () => this._play(), right: c.hd ? lowHigh(memory.quality, (q) => this._quality(q)) : nothing })}
+            ${this._actions(c)}
+            ${past ? html`<hc-track .head=${head} .house=${this.house} .cameras=${[c]} .film=${c.id} .locale=${this.hass.locale} .pressed=${pressed} .turn=${this._turn} @hc-event=${(e) => this.openEvent(e.detail.event)}></hc-track>` : nothing}
+          </div>
+        </div>
+        <div class="side" @scroll=${this._scrolled}>
+          ${past ? chips(this, [c]) : nothing}
+          ${past && this.house.can.events ? eventList(this, [c], { limit: this._limit, current: this._picked, names: false }) : nothing}
+        </div>
+      </div>
+      ${this._cut ? html`<hc-cut .hass=${this.hass} .house=${this.house} .camera=${c} .from=${this._cut.from} .to=${this._cut.to} .quality=${memory.quality} .sound=${this._sound} .turn=${this._turn} @hc-close=${this._cutClosed}></hc-cut>` : nothing}
+      ${chooser(this)}
+      ${this._ask === "siren" ? html`<hc-sheet label="Sound the siren?" @hc-close=${() => (this._ask = "")}>
+        <p class="ask">${c.name}, for ${SIREN_S} seconds.</p>
+        <div class="btns"><button class="btn" @click=${() => this.renderRoot.querySelector("hc-sheet").close()}>Cancel</button><button class="btn red" @click=${this._sound10}>${icon(mdiAlarmLight)}Sound it</button></div>
+      </hc-sheet>` : nothing}
+      ${this._toast ? html`<div class="toast ${this._toast.bad ? "bad" : ""}" role="status">${this._toast.text}</div>` : nothing}
+    `;
+  }
+
+  _close() {
+    this.dispatchEvent(new CustomEvent("hc-close", { bubbles: true, composed: true }));
+  }
+
+  _act(name, path, press, { cls = "", label = name, disabled = false } = {}) {
+    return html`<button class="act ${cls}" @click=${press} aria-label=${label} ?disabled=${disabled}><span>${icon(path)}</span>${name}</button>`;
+  }
+
+  _actions(c) {
+    const { talk } = this;
+    const light = this.hass.states[c.light];
+    const siren = this.hass.states[c.siren];
+    const sounding = sirenOn(this.hass, c);
+    return html`<div class="acts" @click=${() => this._showUi()}>
+      ${c.talk ? this._act(talk.state === "connecting" ? "Calling" : talk.state === "on" ? "Mute" : "Talk", mdiMicrophone, () => this._toggleTalk(), { cls: `talk ${talk.state === "on" ? "on" : talk.state === "connecting" ? "busy" : ""}`, label: talk.state === "on" ? "Turn the microphone off" : "Talk" }) : nothing}
+      ${this._act("Sound", this._sound ? mdiVolumeHigh : mdiVolumeOff, () => this._setSound(!this._sound), { cls: this._sound ? "on" : "", label: this._sound ? "Turn the sound off" : "Turn the sound on" })}
+      ${this._act("Photo", mdiCamera, () => this._photo(), { label: "Save this picture" })}
+      ${this._plays ? this._act("Download", mdiDownload, () => this._download(), { label: "Download a part of the recording" }) : nothing}
+      ${light ? this._act("Light", light.state === "on" ? mdiFlashlight : mdiFlashlightOff, () => this._light(), { cls: light.state === "on" ? "lit" : "", label: light.state === "on" ? "Turn the light off" : "Turn the light on", disabled: light.state === "unavailable" }) : nothing}
+      ${siren ? this._act(sounding ? "Stop" : "Siren", mdiAlarmLight, () => this._sirenTap(), { cls: `siren ${sounding ? "red" : ""}`, label: sounding ? "Stop the siren" : "Siren (asks first)", disabled: siren.state === "unavailable" }) : nothing}
+      ${this._act("Full", this.full ? mdiFullscreenExit : mdiFullscreen, () => this.toggleFull(), { label: this.full ? "Leave full screen" : "Full screen" })}
+    </div>`;
+  }
+
+}
+customElements.get("hc-camera") || customElements.define("hc-camera", HcCamera);

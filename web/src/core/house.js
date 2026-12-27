@@ -1,0 +1,187 @@
+/**
+ * What the add-on knows, once per page and shared by every view on it: the cameras it found, which pictures exist, and what
+ * happened.
+ *
+ * live.json is asked for every LIVE_MS while a view is in sight: it brings today's pictures and says which other days have
+ * changed, so nothing else is asked for twice.
+ */
+import { Signal, around, host } from "./ha.js";
+import { Frames } from "./frames.js";
+import { forgetBut, reshaped } from "./keep.js";
+import { hidden } from "./kinds.js";
+import { describeOther } from "./more.js";
+
+const BASE = "timeline/";
+const LIVE_MS = 10_000;
+const DAY = 86400;
+
+export class House {
+  constructor({ base = BASE, fetchFn } = {}) {
+    this.base = base;
+    this.fetchFn = fetchFn || ((url, opt) => fetch(url, opt));
+    this.changed = new Signal();
+    this.frames = new Frames({ base, onReady: () => this.changed.emit("picture"), budget: budget() });
+    this.cameras = [];
+    this.byId = new Map();
+    this.events = new Map(); // UTC day -> { rev, cams: camera -> [event] }
+    this.live = null;
+    this.problem = "";
+    this.can = { track: true, play: true, events: true }; // what this add-on offers: pictures, recordings, what happened
+    this.others = []; // the cameras of Home Assistant's chosen to be here too (more.js): their entities
+    this._ours = []; // the recorder's
+    this.recorded = []; // those of them that show: the ones with a past
+    this._days = new Map(); // UTC day -> rev of the coverage loaded
+    this._users = 0;
+    this._wantDays = new Set();
+    this.ready = new Promise((resolve) => (this._resolve = resolve));
+    reshaped.on(() => this._join().then((new_) => new_ && this.changed.emit("cameras")));
+  }
+
+  /** A view came into sight: keep up to date until the returned function is called. */
+  use() {
+    if (++this._users === 1) this._start();
+    let on = true;
+    return () => {
+      if (!on) return;
+      on = false;
+      if (--this._users === 0) this._stop();
+    };
+  }
+
+  _start() {
+    this._onVisible ||= () => !document.hidden && this.poll();
+    document.addEventListener("visibilitychange", this._onVisible);
+    this.poll();
+  }
+
+  _stop() {
+    clearTimeout(this._timer);
+    document.removeEventListener("visibilitychange", this._onVisible);
+  }
+
+  async _json(path) {
+    const r = await this.fetchFn(this.base + path, { credentials: "same-origin", cache: "no-store" });
+    if (!r.ok) throw new Error(`${path}: HTTP ${r.status}`);
+    return r.json();
+  }
+
+  async poll() {
+    clearTimeout(this._timer);
+    if (typeof document !== "undefined" && document.hidden) return;
+    const run = (this._poll = (this._poll || 0) + 1);
+    try {
+      if (!this.cameras.length) await this._loadCameras();
+      const live = await this._json(`live.json?_=${Date.now()}`);
+      if (run !== this._poll) return;
+      if (live.cameras !== this._rev) await this._loadCameras(); // one more, or another name
+      else if (this.others.length) await this._join();
+      this.live = live;
+      this.frames.setDay(live.day, live.coverage);
+      this._days.set(live.day, "live");
+      for (const d of [live.day, live.day - 1]) this._wantDays.add(d); // the evening before too: a slide back needs it at once
+      await this._loadDays();
+      this.problem = Date.now() / 1000 - live.now > 120 ? "The timeline has stopped updating." : "";
+      this._resolve(this);
+      this.changed.emit("live");
+    } catch (err) {
+      if (run !== this._poll) return;
+      this.problem = this.cameras.length ? "" : err.told || "Can't reach the app.";
+      this.changed.emit("problem");
+      console.debug("nvr-timeline:", err);
+    } finally {
+      if (run === this._poll && this._users) this._timer = setTimeout(() => this.poll(), this.cameras.length ? LIVE_MS : 2000);
+    }
+  }
+
+  async _loadCameras() {
+    const d = await this._json(`cameras.json?_=${Date.now()}`);
+    if (!d.cameras.length) throw Object.assign(new Error(d.problem), { told: d.problem });
+    this._rev = d.rev;
+    this.can = d.can;
+    hidden.clear();
+    for (const type of d.hidden || []) hidden.add(type);
+    this.others = d.others || [];
+    forgetBut(this.others);
+    this._ours = d.cameras;
+    this._all = "";
+    await this._join();
+    this.frames.setCameras(d.cameras, d.levels, d.fine);
+  }
+
+  /** The recorder's cameras, then Home Assistant's that were chosen. -> has anything about them changed? */
+  async _join() {
+    const hass = around();
+    const others = (await Promise.all(this.others.map((id) => describeOther(hass, id)))).filter(Boolean);
+    const all = [...this._ours, ...others];
+    const now = JSON.stringify(all);
+    if (now === this._all) return false;
+    this._all = now;
+    this.cameras = all.filter((c) => !c.hidden); // the grid's, and the swipes'
+    this.recorded = this.cameras.filter((c) => !c.other);
+    this.byId = new Map(all.map((c) => [c.id, c]));
+    host.borrow(others.flatMap((c) => [c.light, c.siren, ...Object.values(c.detect)]).filter(Boolean));
+    return true;
+  }
+
+  /** Have the pictures and events around a moment (ms) known. */
+  want(ms) {
+    const day = Math.floor(ms / 1000 / DAY);
+    for (const d of [day, day - 1]) this._wantDays.add(d);
+    if (this.live) this._loadDays();
+  }
+
+  async _loadDays() {
+    const jobs = [];
+    for (const day of this._wantDays) {
+      const rev = this.live.i[day];
+      if (rev && day !== this.live.day && this._days.get(day) !== rev) {
+        this._days.set(day, rev);
+        jobs.push(this._json(`i/${day}.json?r=${rev}`).then((c) => this.frames.setDay(day, c), () => this._days.delete(day)));
+      }
+      const erev = this.live.e[day];
+      if (erev && this.events.get(day)?.rev !== erev) {
+        const had = this.events.get(day);
+        this.events.set(day, { rev: erev, cams: had?.cams || {} });
+        jobs.push(this._json(`e/${day}.json?r=${erev}`).then((e) => this.events.set(day, { rev: erev, cams: parseEvents(e) }), () => this.events.delete(day)));
+      }
+    }
+    if (jobs.length) this._loading = Promise.all([this._loading, ...jobs]).then(() => this.changed.emit("days"));
+    await this._loading; // also what an earlier call is still fetching
+  }
+
+  /** The recorder hasn't been asked yet what some camera saw between two moments (ms): right after the first start. */
+  asking(from, to) {
+    return (this.live?.asking || []).some((d) => d >= Math.floor(from / 1000 / DAY) && d <= Math.floor(to / 1000 / DAY));
+  }
+
+  /** A camera's events between two moments (ms), oldest first. */
+  eventsBetween(cam, from, to) {
+    const out = [];
+    for (let d = Math.floor(from / 1000 / DAY); d <= Math.floor(to / 1000 / DAY); d++) {
+      const list = this.events.get(d)?.cams[cam];
+      if (!list?.length) continue;
+      if (list[0].t >= from && list[list.length - 1].t <= to) out.push(...list);
+      else for (const e of list) if (e.t >= from && e.t <= to) out.push(e);
+    }
+    return out;
+  }
+}
+
+/** camera -> [[start (s), kind, seconds]] as events: { cam, t (ms), kind, s, id }. */
+function parseEvents(byCam) {
+  const out = {};
+  for (const [cam, list] of Object.entries(byCam)) out[cam] = list.map(([t, kind, s]) => ({ cam, t: t * 1000, kind, s, id: `${cam}/${kind}_${t}` }));
+  return out;
+}
+
+/** Its small picture. */
+export const eventThumb = (e) => `${BASE}t/${e.id}.jpg`;
+
+/** Memory for decoded pictures: less on a small phone. */
+function budget() {
+  const gb = globalThis.navigator?.deviceMemory || 4;
+  return (gb <= 3 ? 110 : gb <= 6 ? 180 : 280) * (1 << 20);
+}
+
+let shared = null;
+export const house = () => (shared ||= new House());

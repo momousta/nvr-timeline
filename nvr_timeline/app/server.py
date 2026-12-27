@@ -1,0 +1,443 @@
+"""The add-on's web server. Only Home Assistant's ingress may talk to it, so whoever sees this page has logged in there.
+
+    GET  /                          the page (static/)
+    GET  /timeline/cameras.json     the cameras, or what is missing before there are any
+    GET  /timeline/live.json        what the page asks every few seconds: today's pictures, and which other days have changed
+    GET  /timeline/i/<day>.json     which pictures of a day there are (days since 1970, UTC)
+    GET  /timeline/f/<camera>/<level>/<day>/<sheet>.jpg   twelve or more of them (sheets.py)
+    GET  /timeline/e/<day>.json     what the cameras saw that day (events.py)
+    GET  /timeline/t/<camera>/<kind>_<start>.jpg   a small picture of it
+    GET  /api/live?src=<stream>     websocket: a camera's live video, from go2rtc
+    GET  /api/talk?channel=N        websocket: the viewer's microphone (16 kHz mono 16-bit PCM) to a camera's speaker
+    POST /api/play                  {channel, stream: sub|main, time: ms, client}  the recording that holds a moment, on its way
+    GET  /api/status/<name>         ?c=<client>&t=<seconds into it>  how far it is
+    POST /api/stop/<name>           ?c=<client>  this viewer is done
+    GET  /hls/<name>/...            index.m3u8, init.mp4 and the segments (hls.py)
+    POST /api/cut                   {channel, stream, from, to: ms, title}  a part of the recordings as a file -> {id, state, progress}
+    GET  /api/cut/<id>              {state: waiting|reading|done|error|cancelled, progress 0-1, message?, url?, file?, bytes?}
+    POST /api/cut/<id>/cancel
+    GET  /api/state                 lights, sirens and what the cameras see
+    POST /api/light                 {cameras: [id], on}
+    POST /api/show                  {hidden: [type]}  what nobody here wants to see: person, car, animal, visitor
+    POST /api/others                {cameras: [entity]}  which of Home Assistant's own cameras show here too
+    POST /api/siren                 {camera: id | "all", seconds}; 0 stops it
+    POST /api/save                  ?channel=&time=<ms>&title=  a picture from the screen -> {url, file}: named and dated
+    GET  /export/<id>/<file>        a picture or a part, as an attachment (kept 30 minutes)
+    GET  /api/health
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import os
+import re
+import shutil
+import time
+from pathlib import Path
+from typing import Awaitable, Callable
+from urllib.parse import quote
+
+import aiohttp
+from aiohttp import WSCloseCode, WSMsgType, web
+
+import hls
+from baichuan import BcError
+from controls import MAX_SIREN_S, Controls
+from cut import MAX_CUT_S, Cutter
+from discover import Camera
+from events import Events
+from exports import MAX_SNAPSHOT_BYTES, Exports, clean_title, file_name, image_type, jpeg_with_time, local_time
+from fmp4mux import MuxError
+from play import Players
+from reolink import STREAMS, NvrClient, NvrError
+from replay import ReplayJob, Superseded
+from sheets import write_atomic
+from streams import Streams
+from talk import RATE as TALK_RATE
+from talk import TalkError, TalkManager
+from timeline import Timeline
+
+_LOGGER = logging.getLogger("nvr_timeline.server")
+ALLOWED = frozenset(filter(None, os.environ.get("NT_ALLOWED", "172.30.32.2,127.0.0.1,::1").split(",")))  # the ingress gateway, and this container
+SHEET = re.compile(r"(ch\d{1,2})/(2|1|h|o)/(\d{5})/(\d{1,9})\.jpg")
+NO_STORE = {"Cache-Control": "no-store"}
+FOREVER = {"Cache-Control": "private, max-age=31536000, immutable"}
+STATIC = ("view.js", "hls.light.min.js")
+CLIENT = re.compile(r"[A-Za-z0-9_-]{1,64}")
+OTHER = re.compile(r"camera\.[a-z0-9_]{1,200}")
+MOST_OTHERS = 24
+TALK_IDLE_S, TALK_MAX_S = 20.0, 600.0
+INIT_S = 20.0
+PART_BYTES_S = {"sub": 170_000, "main": 2_000_000}  # a second of a part, at most
+LEAST_FREE = 1_000_000_000  # what a part must leave on Home Assistant's disk
+TOGETHER_S = 0.1  # video that comes within this time goes on in one message
+
+
+def error(status: int, code: str, message: str) -> web.Response:
+    return web.json_response({"error": code, "message": message}, status=status, headers=NO_STORE)
+
+
+class Server:
+    def __init__(self, version: str, static: str, nvr: NvrClient, streams: Streams, controls: Controls, talk: TalkManager, exports: Exports, timeline: Timeline, events: Events, players: Players, cutter: Cutter) -> None:
+        self.version, self.static = version, static
+        self.nvr, self.streams, self.controls, self.talk, self.exports = nvr, streams, controls, talk, exports
+        self.timeline, self.events, self.players, self.cutter = timeline, events, players, cutter
+        self.cameras: list[Camera] = []
+        self.recorder: dict = {}
+        self.others: list[str] = []  # cameras of Home Assistant's own that show here too: chosen on the page
+        self._others_file: Path | None = None
+        self.problem = "Looking for the cameras…"
+        self.started = time.time()
+        self._session: aiohttp.ClientSession | None = None
+        self._open: set[web.WebSocketResponse] = set()
+        self._page = ""
+
+    def app(self) -> web.Application:
+        app = web.Application(middlewares=[self._guard], client_max_size=MAX_SNAPSHOT_BYTES)
+        for method, path, handler in (
+            ("GET", "/", self.index), ("GET", "/static/{file}", self.file), ("GET", "/timeline/cameras.json", self.cameras_json),
+            ("GET", "/timeline/live.json", self.live_json), ("GET", "/timeline/i/{day}.json", self.day_json),
+            ("GET", "/timeline/f/{sheet:.+}", self.sheet), ("GET", "/timeline/e/{day}.json", self.events_json), ("GET", "/timeline/t/{camera}/{name}.jpg", self.event_picture),
+            ("GET", "/api/live", self.live), ("GET", "/api/talk", self.talking),
+            ("POST", "/api/play", self.play), ("GET", "/api/status/{name}", self.status), ("POST", "/api/stop/{name}", self.stop),
+            ("GET", "/hls/{name}/index.m3u8", self.playlist), ("GET", "/hls/{name}/init.mp4", self.init), ("GET", "/hls/{name}/{segment}", self.segment),
+            ("POST", "/api/cut", self.cut), ("GET", "/api/cut/{id}", self.cut_status), ("POST", "/api/cut/{id}/cancel", self.cut_cancel),
+            ("GET", "/api/state", self.state), ("POST", "/api/light", self.light), ("POST", "/api/siren", self.siren), ("POST", "/api/show", self.show), ("POST", "/api/others", self.set_others),
+            ("POST", "/api/save", self.save), ("GET", "/export/{id}/{file}", self.export), ("GET", "/api/health", self.health),
+        ):  # fmt: skip
+            app.router.add_route(method, path, handler)
+        app.cleanup_ctx.append(self._client)
+        app.on_shutdown.append(self._hang_up)
+        return app
+
+    async def _hang_up(self, _app: web.Application) -> None:
+        """The app stops. A page would hold on to its live video, and Home Assistant doesn't wait for long."""
+        if self._open:
+            await asyncio.wait([asyncio.create_task(ws.close(code=WSCloseCode.GOING_AWAY)) for ws in self._open], timeout=2)
+
+    async def _client(self, _app: web.Application):
+        self._session = aiohttp.ClientSession()
+        yield
+        await self._session.close()
+
+    @web.middleware
+    async def _guard(self, request: web.Request, handler: Callable[[web.Request], Awaitable[web.StreamResponse]]) -> web.StreamResponse:
+        if request.remote not in ALLOWED:
+            _LOGGER.warning("Refused a request from %s: only Home Assistant's ingress is let in", request.remote)
+            return web.Response(status=403, text="Only through Home Assistant")
+        try:
+            return await handler(request)
+        except Superseded:  # the player went elsewhere and dropped this request (hls.js asks again after a 504)
+            return error(504, "superseded", "A newer request moved the replay")
+        except (NvrError, BcError) as err:
+            return error(502, "nvr", str(err))
+        except MuxError as err:
+            return error(500, "media", str(err))
+        except (KeyError, TypeError, ValueError):
+            return error(400, "bad_request", "That request makes no sense here")
+
+    def _rev(self) -> str:
+        return hashlib.sha256(json.dumps([self._can(), sorted(self.events.hidden), self.others, *(c.public() for c in self.cameras)]).encode()).hexdigest()[:10]
+
+    def _can(self) -> dict:
+        return {"track": self.timeline.on, "play": True, "events": self.events.works}
+
+    # ── the page ──
+    async def index(self, _request: web.Request) -> web.Response:
+        if not self._page:
+            with open(os.path.join(self.static, "index.html"), encoding="utf-8") as f, open(os.path.join(self.static, "view.js"), "rb") as js:
+                self._page = f.read().replace("{version}", hashlib.sha256(js.read()).hexdigest()[:10])
+        return web.Response(text=self._page, content_type="text/html", headers=NO_STORE)
+
+    async def file(self, request: web.Request) -> web.StreamResponse:
+        name = request.match_info["file"]
+        if name not in STATIC:
+            return error(404, "not_found", "Not found")
+        return web.FileResponse(os.path.join(self.static, name), headers={**(FOREVER if request.query_string else NO_STORE), "Content-Type": "text/javascript"})
+
+    async def cameras_json(self, _request: web.Request) -> web.Response:
+        return web.json_response({
+            "rev": self._rev(), "problem": self.problem, "recorder": self.recorder, "levels": self.timeline.levels(), "fine": list(self.timeline.levels()),
+            "can": self._can(), "hidden": sorted(self.events.hidden), "others": self.others,
+            "cameras": [{**c.public(), "cells": self.timeline.cells(c)} for c in self.cameras],
+        }, headers=NO_STORE)  # fmt: skip
+
+    async def live_json(self, _request: web.Request) -> web.Response:
+        now = time.time()
+        self.events.watch()
+        return web.json_response({"now": round(now, 1), **self.timeline.live(now), "e": self.events.revs, "asking": self.events.asking(now), "cameras": self._rev(), "problem": self.problem}, headers=NO_STORE)
+
+    async def day_json(self, request: web.Request) -> web.Response:
+        return web.json_response(self.timeline.store.coverage.day(int(request.match_info["day"])), headers=FOREVER)  # (its address has its revision)
+
+    async def sheet(self, request: web.Request) -> web.StreamResponse:
+        m = SHEET.fullmatch(request.match_info["sheet"])
+        path = self.timeline.root / "f" / m[1] / m[2] / m[3] / f"{m[4]}.jpg" if m else None
+        if path is None or not path.exists():
+            return error(404, "not_found", "No such picture")
+        return web.FileResponse(path, headers=FOREVER)  # (its address says how many pictures are in it)
+
+    async def events_json(self, request: web.Request) -> web.Response:
+        return web.json_response(self.events.day(int(request.match_info["day"])), headers=NO_STORE)
+
+    async def event_picture(self, request: web.Request) -> web.StreamResponse:
+        path = self.events.picture(request.match_info["camera"], request.match_info["name"])
+        if path is None or not path.exists():
+            return error(404, "not_yet", "It is being made")  # (at once: a browser has few connections, and the page asks again)
+        return web.FileResponse(path, headers=FOREVER)
+
+    async def health(self, _request: web.Request) -> web.Response:
+        return web.json_response({
+            "version": self.version, "up_s": round(time.time() - self.started), "recorder": self.recorder, "problem": self.problem,
+            "cameras": {c.id: c.online for c in self.cameras}, "streams": self.streams.running, "timeline": self.timeline.health(), "events": self.events.health(),
+            "playing": {j.name: {"state": j.state, "viewers": len(j.clients), "seeks": j.seeks} for j in self.players.jobs.values()}, "saving": self.cutter.busy, "last_error": self.nvr.last_error,
+        }, headers=NO_STORE)  # fmt: skip
+
+    # ── live ──
+    async def live(self, request: web.Request) -> web.StreamResponse:
+        """The page's websocket, joined to go2rtc's."""
+        src = request.query.get("src", "")
+        if src not in self.streams.names:
+            return error(404, "no_stream", "No such camera")
+        ws = web.WebSocketResponse(heartbeat=20, max_msg_size=0, compress=False)
+        await ws.prepare(request)
+        self._open.add(ws)
+        try:
+            async with self._session.ws_connect(self.streams.ws(src), max_msg_size=0) as up:
+                await self._join(ws, up)
+        except aiohttp.ClientError as err:
+            _LOGGER.info("%s: no live video (%s)", src, type(err).__name__)
+        finally:
+            self._open.discard(ws)
+            await ws.close()
+        return ws
+
+    @staticmethod
+    async def _join(page: web.WebSocketResponse, up: aiohttp.ClientWebSocketResponse) -> None:
+        """go2rtc sends every frame by itself, a whole piece of MP4 each. Joined, they are still that, and Home Assistant, which
+        hands each message on twice, has a fraction of the work."""
+        waiting: list[bytes] = []
+        some = asyncio.Event()
+
+        async def ask() -> None:
+            async for m in page:
+                if m.type == WSMsgType.TEXT:
+                    await up.send_str(m.data)
+
+        async def hear() -> None:
+            async for m in up:
+                if m.type == WSMsgType.BINARY:
+                    waiting.append(m.data)
+                    some.set()
+                elif m.type == WSMsgType.TEXT:
+                    await page.send_str(m.data)
+
+        async def tell() -> None:
+            while True:
+                await some.wait()
+                some.clear()
+                data = b"".join(waiting)
+                waiting.clear()
+                await page.send_bytes(data)
+                await asyncio.sleep(TOGETHER_S)
+
+        tasks = [asyncio.create_task(t()) for t in (ask, hear, tell)]
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)  # one side hung up: so does the other
+        finally:
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def talking(self, request: web.Request) -> web.StreamResponse:
+        channel = int(request.query["channel"])
+        camera = next((c for c in self.cameras if c.channel == channel and c.talk), None)
+        if camera is None:
+            return error(404, "talk", "This camera has no speaker")
+        ws = web.WebSocketResponse(heartbeat=15.0, max_msg_size=1 << 16)
+        await ws.prepare(request)
+        self._open.add(ws)
+        try:
+            async with self.talk.session(channel) as session:
+                await ws.send_json({"state": "talking", "rate": TALK_RATE})
+                started = time.monotonic()
+                while time.monotonic() - started < TALK_MAX_S:
+                    try:
+                        msg = await ws.receive(timeout=TALK_IDLE_S)
+                    except asyncio.TimeoutError:
+                        break
+                    if msg.type == WSMsgType.BINARY:
+                        await session.write(msg.data)
+                    elif msg.type != WSMsgType.TEXT or msg.data == "stop":
+                        break
+        except (TalkError, BcError) as err:
+            _LOGGER.info("Talk to %s: %s", camera.name, err)
+            if not ws.closed:
+                await ws.send_json({"state": "error", "message": str(err)})
+        finally:
+            self._open.discard(ws)
+            await ws.close()
+        return ws
+
+    # ── recordings ──
+    def _moment(self, channel: object, stream: object, *times: int) -> tuple[int, str]:
+        channel = int(channel)
+        if stream not in STREAMS or not any(c.channel == channel for c in self.cameras) or not all(0 < t <= time.time() * 1000 + 86_400_000 for t in times):
+            raise ValueError
+        return channel, stream
+
+    @staticmethod
+    def _client_of(request: web.Request) -> str | None:
+        c = request.query.get("c", "")
+        return c if CLIENT.fullmatch(c) else None
+
+    async def play(self, request: web.Request) -> web.Response:
+        d = await request.json()
+        t_ms, client = int(d["time"]), str(d.get("client") or "")
+        channel, stream = self._moment(d["channel"], d.get("stream", "sub"), t_ms)
+        rec = await self.nvr.find(channel, stream, t_ms)
+        if rec is None:
+            return error(404, "no_recording", "The recorder has no recording of this moment")
+        at = min(max(0.0, (t_ms - rec.start_ms) / 1000), max(0.0, rec.duration_s - 1))
+        job = await self.players.start(rec, int(at * 1000), client if CLIENT.fullmatch(client) else None)
+        return web.json_response(job.status(at), headers=NO_STORE)
+
+    async def status(self, request: web.Request) -> web.Response:
+        job = self.players.get(request.match_info["name"])
+        if job is None:
+            return error(404, "gone", "This recording is no longer being played")
+        job.touch(self._client_of(request))
+        t = request.query.get("t")
+        return web.json_response(job.status(float(t) if t else None), headers=NO_STORE)
+
+    async def stop(self, request: web.Request) -> web.Response:
+        job = self.players.get(request.match_info["name"])
+        if job is not None:
+            self.players.release(job, self._client_of(request))
+        return web.json_response({}, headers=NO_STORE)
+
+    async def _job(self, request: web.Request) -> ReplayJob:
+        job = await self.players.again(request.match_info["name"])
+        if job is None:
+            raise NvrError("it has no such recording")
+        job.touch(self._client_of(request))
+        return job
+
+    async def playlist(self, request: web.Request) -> web.Response:
+        job, start, client = await self._job(request), request.query.get("start"), self._client_of(request)
+        start = float(start) if start else None
+        if start is not None and job.muxer is None:
+            job.demand_ms = int(start * 1000)  # one that was started again begins where the player will
+        body = hls.playlist(job.duration_s, job.grid_s, f"?c={client}" if client else "", start)
+        return web.Response(text=body, content_type="application/vnd.apple.mpegurl", headers=NO_STORE)
+
+    async def init(self, request: web.Request) -> web.Response:
+        return web.Response(body=await (await self._job(request)).init_segment(INIT_S), content_type="video/mp4", headers=NO_STORE)
+
+    async def segment(self, request: web.Request) -> web.Response:
+        part = hls.parse(request.match_info["segment"])
+        if part is None:
+            return error(404, "not_found", "No such segment")
+        job = await self._job(request)
+        try:
+            gops = await job.ensure(*part)
+        except BcError as err:
+            if isinstance(err, Superseded) or job.active:
+                raise
+            return error(404, "gone", "This recording is no longer being played")
+        if not gops:
+            return error(504, "not_ready", "That part hasn't come yet")
+        job.touch(self._client_of(request))
+        data = job.segment(gops, part[0] // int(job.grid_s * 1000) + 1)
+        return web.Response(body=data, content_type="video/mp4", headers=NO_STORE)
+
+    async def cut(self, request: web.Request) -> web.Response:
+        d = await request.json()
+        from_ms, to_ms = int(d["from"]), min(int(d["to"]), int(time.time() * 1000))
+        channel, stream = self._moment(d["channel"], d.get("stream", "sub"), from_ms, to_ms)
+        if from_ms >= to_ms:
+            raise ValueError
+        seconds, most = (to_ms - from_ms) / 1000, MAX_CUT_S[stream]
+        if seconds > most + 1:
+            return error(413, "too_long", f"At most {most // 60} minutes at a time in {'Low' if stream == 'sub' else 'High'}")
+        os.makedirs(self.exports.folder, exist_ok=True)
+        if shutil.disk_usage(self.exports.folder).free < LEAST_FREE + 2 * seconds * PART_BYTES_S[stream]:  # (it is there twice for a moment)
+            return error(507, "disk", "Home Assistant's disk is too full for a part this long")
+        cut = self.cutter.start(channel, stream, from_ms, to_ms, clean_title(d.get("title")) or f"Camera {channel + 1}")
+        return web.json_response(cut.status(), headers=NO_STORE)
+
+    async def cut_status(self, request: web.Request) -> web.Response:
+        cut = self.cutter.cuts.get(request.match_info["id"])
+        if cut is None:
+            return error(404, "gone", "This part is no longer kept")
+        body = cut.status()
+        if (item := cut.item) is not None:
+            body.update(url=f"export/{item.id}/{quote(item.filename)}", file=item.filename, bytes=item.size, seconds=round(cut.seconds, 1))
+        return web.json_response(body, headers=NO_STORE)
+
+    async def cut_cancel(self, request: web.Request) -> web.Response:
+        self.cutter.cancel(request.match_info["id"])
+        return web.json_response({}, headers=NO_STORE)
+
+    # ── light, siren ──
+    async def state(self, _request: web.Request) -> web.Response:
+        return web.json_response(await self.controls.state(), headers=NO_STORE)
+
+    async def show(self, request: web.Request) -> web.Response:
+        await self.events.hide([str(t) for t in (await request.json())["hidden"]])
+        return await self.state(request)
+
+    def keep_others(self, path: Path) -> None:
+        self._others_file = path
+        try:
+            self.others = [i for i in json.loads(path.read_text()) if OTHER.fullmatch(i)]
+        except (OSError, ValueError, TypeError):
+            pass  # none chosen yet
+
+    async def set_others(self, request: web.Request) -> web.Response:
+        """Only their names are kept here: the page asks Home Assistant for their video, with the rights of whoever is looking."""
+        ids = list(dict.fromkeys(str(i) for i in (await request.json())["cameras"]))
+        if len(ids) > MOST_OTHERS or not all(OTHER.fullmatch(i) for i in ids):
+            raise ValueError
+        self.others = ids
+        await asyncio.to_thread(write_atomic, self._others_file, json.dumps(ids).encode())
+        return await self.state(request)
+
+    async def light(self, request: web.Request) -> web.Response:
+        d = await request.json()
+        await self.controls.light([c for c in self.cameras if c.id in d["cameras"]], bool(d["on"]))
+        return await self.state(request)
+
+    async def siren(self, request: web.Request) -> web.Response:
+        d = await request.json()
+        seconds = float(d["seconds"])
+        if not 0 <= seconds <= MAX_SIREN_S:
+            raise ValueError
+        await self.controls.siren([c for c in self.cameras if d["camera"] in ("all", c.id)], seconds)
+        return await self.state(request)
+
+    # ── saved to the viewer's device ──
+    async def save(self, request: web.Request) -> web.Response:
+        channel, t_ms = int(request.query["channel"]), int(request.query["time"])
+        if not 0 <= channel <= 63 or not 0 < t_ms <= time.time() * 1000 + 86_400_000:
+            raise ValueError
+        data = await request.read()
+        kind = image_type(data)
+        if kind is None:
+            return error(415, "not_an_image", "Send a JPEG or PNG")
+        when = local_time(t_ms, self.nvr.cached_offset())
+        name = file_name(clean_title(request.query.get("title")) or f"Camera {channel + 1}", when, kind)
+        if kind == "jpg":
+            data = jpeg_with_time(data, when)
+        item = await asyncio.to_thread(self.exports.add, data, name, "image/jpeg" if kind == "jpg" else "image/png")
+        return web.json_response({"url": f"export/{item.id}/{quote(name)}", "file": name, "bytes": item.size}, headers=NO_STORE)
+
+    async def export(self, request: web.Request) -> web.StreamResponse:
+        item = self.exports.get(request.match_info["id"])
+        if item is None or not os.path.exists(item.path):
+            return error(404, "gone", "This file is no longer kept (30 minutes)")
+        disposition = 'attachment; filename="' + item.filename.replace('"', "") + '"'
+        return web.FileResponse(item.path, headers={"Content-Type": item.content_type, "Content-Disposition": disposition, **NO_STORE})

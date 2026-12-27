@@ -1,0 +1,286 @@
+/**
+ * <home-cameras>: every camera on one page, live, over one time track. Slide the track and all of them show that
+ * moment; tap one and it opens at it.
+ */
+import { LitElement, css, html, nothing } from "lit";
+import { mdiAlarmLight, mdiFlashlight, mdiHistory, mdiLightbulbGroup } from "@mdi/js";
+
+import { house } from "../core/house.js";
+import { silence, sirenOn, soundSiren } from "../core/siren.js";
+import { clock, day } from "../util/time.js";
+import { arrange } from "./arrange.js";
+import { icon } from "./icon.js";
+import { covered, isOpen, kept, open, playhead } from "./overlay.js";
+import { chips, chooser, eventList, openCalendar, pressed, whenLine, writeMoment } from "./parts.js";
+import { look } from "./style.js";
+import "./sheet.js";
+import "./stage.js";
+import "./track.js";
+
+const SPEEDS = [60, 300, 900]; // seconds of time per second
+const PAGE = 24;
+const SIRENS_S = 60;
+
+export class HomeCameras extends LitElement {
+  static properties = { _playing: { state: true }, _speed: { state: true }, _limit: { state: true }, _ask: { state: true }, _choosing: { state: true }, hass: { attribute: false }, _size: { state: true, hasChanged: (a, b) => String(a) !== String(b) } };
+
+  static styles = [look, css`
+    :host { display: block; container: page / inline-size; --card: color-mix(in srgb, var(--bg), #fff 10%); }
+    .page { padding: 6px 6px 0; }
+    .grid { position: relative; margin: 0 auto 6px; }
+    .tile { position: absolute; overflow: hidden; border-radius: 12px; background: #0b0c0e; text-align: left; }
+    .tile hc-stage { position: absolute; inset: 0; }
+    .tile .name { position: absolute; left: 0; right: 0; bottom: 0; padding: 16px 9px 6px; font-weight: 600; font-size: 13px; line-height: 1.15; background: linear-gradient(transparent, rgba(0,0,0,.66)); pointer-events: none; }
+    .tile .marks { position: absolute; left: 6px; top: 6px; display: flex; gap: 5px; }
+    .tile .marks button { width: 30px; height: 30px; border-radius: 50%; background: var(--on); color: #101214; display: grid; place-items: center; }
+    .tile .marks svg { width: 18px; height: 18px; }
+    .dock { position: sticky; bottom: 0; z-index: 3; margin: 0 -6px; padding: 0 8px 6px; background: linear-gradient(transparent, var(--bg) 10px); }
+    .dock hc-track { height: 84px; border-radius: 12px; overflow: hidden; }
+    .below { padding: 10px 2px 16px; }
+    .chips { margin-bottom: 10px; }
+    .round.lit { background: var(--on); color: #101214; }
+    .round.red { background: var(--live); }
+    .ask { margin: 2px 2px 18px; font-size: 15px; color: #c9d0d9; }
+    .problem { padding: 30px 14px; text-align: center; color: var(--dim); }
+    .filling { display: flex; align-items: center; gap: 8px; margin: 0 4px 10px; color: var(--dim); font-size: 13px; line-height: 1.35; }
+    .filling svg { flex: none; width: 18px; height: 18px; }
+    .stale { padding: 6px 10px; margin-bottom: 6px; border-radius: 10px; background: #4a3a12; color: #ffe6a6; font-size: 13px; }
+    @container page (min-width: 900px) {
+      .page { padding: 12px 16px 0; }
+      .tile .name { font-size: 14px; padding-left: 12px; }
+      .dock { margin: 0; padding: 0 0 8px; }
+      .dock hc-track { height: 92px; }
+      .events { grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); }
+    }
+  `];
+
+  constructor() {
+    super();
+    this.house = house();
+    this.head = playhead();
+    this._playing = false;
+    this._speed = SPEEDS[0];
+    this._limit = PAGE;
+    this._ask = "";
+  }
+
+  connectedCallback() {
+    super.connectedCallback();
+    this._leave = this.house.use();
+    this._subs = [
+      this.head.changed.on((h) => this._moved(h)),
+      this.house.changed.on((what) => what !== "picture" && this.requestUpdate()),
+      covered.on(() => {
+        this._opening = false;
+        this.requestUpdate();
+      }),
+    ];
+    this._second = setInterval(() => this.head.live && !isOpen() && this._write(), 500);
+    this._onSize = () => (this._size = [this.clientWidth || innerWidth, innerHeight]);
+    this._sizes = new ResizeObserver(this._onSize);
+    this._sizes.observe(this);
+    window.addEventListener("resize", this._onSize); // its height too
+    this._onSize();
+    // The page was loaded again with a camera open: bring it back.
+    const was = kept(history.state?.homeCameras);
+    if (was) this._show(was.camera, { t: was.t, live: !was.t });
+  }
+
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    this._subs.forEach((off) => off());
+    this._leave();
+    clearInterval(this._second);
+    this._sizes.disconnect();
+    window.removeEventListener("resize", this._onSize);
+    this._stop();
+  }
+
+  _moved(h) {
+    if (h.moving && !this._playing) {
+      const d = new Date(h.t).getDate();
+      if (d !== this._day) {
+        this._day = d;
+        this.house.want(h.t);
+        this._limit = PAGE;
+        this.requestUpdate();
+      }
+    }
+    if (h.live !== this._wasLive) {
+      this._wasLive = h.live;
+      this.requestUpdate();
+    }
+    this._write();
+  }
+
+  _write() {
+    writeMoment(this.renderRoot, this.head, this.hass?.locale);
+  }
+
+  updated() {
+    this._write();
+  }
+
+  goLive() {
+    this._stop();
+    this.head.goLive();
+  }
+
+  jump(t) {
+    this._stop();
+    this.house.want(t);
+    this.head.go(t);
+  }
+
+  pickDay() {
+    openCalendar(this);
+  }
+
+  filtersChanged() {
+    this.requestUpdate();
+    this.renderRoot.querySelector("hc-track")?.redraw();
+  }
+
+  openEvent(e) {
+    this._show(e.cam, { event: e });
+  }
+
+  // ── time passing quickly ────────────────────────────────────────────
+
+  _toggle() {
+    if (this._playing) this._stop();
+    else this._run();
+  }
+
+  _run() {
+    if (this.head.live) this.head.set(Date.now() - 3600e3, { moving: true });
+    this._playing = true;
+    let last = performance.now();
+    const { frames } = this.house;
+    const step = (now) => {
+      if (!this._playing || isOpen()) return this._stop();
+      const t = this.head.t + (now - last) * this._speed;
+      last = now;
+      if (t >= Date.now() - 2000) return this.goLive();
+      const level = this._speed > 400 ? "1" : "2";
+      for (const c of this.house.recorded) frames.around(c.id, level, t / 1000 + this._speed * 2.5, 0, 3);
+      this.head.set(t, { moving: true, speed: this._speed });
+      this._raf = requestAnimationFrame(step);
+    };
+    this._raf = requestAnimationFrame(step);
+  }
+
+  _stop() {
+    cancelAnimationFrame(this._raf);
+    if (!this._playing) return;
+    this._playing = false;
+    this.head.rest();
+  }
+
+  // ── every light, every siren ────────────────────────────────────────
+
+  _allLights() {
+    const ids = this.house.cameras.map((c) => c.light).filter((id) => this.hass.states[id]);
+    const on = ids.some((id) => this.hass.states[id].state === "on");
+    if (!this.head.live) this.goLive();
+    this.hass.callService("light", on ? "turn_off" : "turn_on", { entity_id: ids });
+  }
+
+  _sirens() {
+    if (this._sounding()) silence(this.hass, this.house.cameras);
+    else this._ask = "sirens";
+  }
+
+  _soundAll() {
+    this.renderRoot.querySelector("hc-sheet").close();
+    if (!this.head.live) this.goLive();
+    soundSiren(this.hass, this.house.cameras, SIRENS_S);
+  }
+
+  _sounding() {
+    return this.house.cameras.some((c) => sirenOn(this.hass, c));
+  }
+
+  render() {
+    const { house: h, hass } = this;
+    if (!hass || !h.cameras.length) return html`<div class="page"><div class="problem">${h.problem}</div></div>`;
+    const lights = h.cameras.map((c) => c.light).filter(Boolean);
+    const lit = lights.some((id) => hass.states[id]?.state === "on");
+    const sirens = h.cameras.filter((c) => c.siren).length;
+    const asleep = isOpen() || !!this._opening;
+    const right = this._playing
+      ? html`<button class="pill" @click=${() => (this._speed = SPEEDS[(SPEEDS.indexOf(this._speed) + 1) % SPEEDS.length])} aria-label="Speed">${this._speed / 60} min/s</button>`
+      : html`${lights.length ? html`<button class="round ${lit ? "lit" : ""}" @click=${this._allLights} title="All lights" aria-label=${lit ? "Turn every camera light off" : "Turn every camera light on"}>${icon(mdiLightbulbGroup)}</button>` : nothing}
+          ${sirens ? html`<button class="round ${this._sounding() ? "red" : ""}" @click=${this._sirens} title=${this._sounding() ? "Stop" : "All sirens"} aria-label=${this._sounding() ? "Stop every siren" : "All sirens (asks first)"}>${icon(mdiAlarmLight)}</button>` : nothing}`;
+    const at = this._places();
+    const box = ([x, y, w, tall]) => `left:${x.toFixed(2)}px;top:${y.toFixed(2)}px;width:${w.toFixed(2)}px;height:${tall.toFixed(2)}px`;
+    return html`<div class="page">
+      ${h.problem ? html`<div class="stale">${h.problem}</div>` : nothing}
+      <div class="grid" style="width:${at.width.toFixed(2)}px;height:${at.height.toFixed(2)}px">${h.cameras.map((c) => html`
+        <div class="tile" style=${box(at.boxes.get(c.id))} role="button" tabindex="0" aria-label=${c.name} @click=${() => this._show(c.id)} @keydown=${(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), this._show(c.id))}>
+          <hc-stage cover .hass=${hass} .house=${h} .head=${this.head} .camera=${c} .asleep=${asleep}></hc-stage>
+          <span class="name">${c.name}</span>
+          ${this._marks(c)}
+        </div>`)}</div>
+      <div class="dock">
+        ${whenLine(this, { playing: h.can.track ? this._playing : null, onPlay: () => this._toggle(), right })}
+        ${h.can.track ? html`<hc-track .head=${this.head} .house=${h} .cameras=${h.recorded} .locale=${hass.locale} .pressed=${pressed} @hc-event=${(e) => this.openEvent(e.detail.event)}></hc-track>` : nothing}
+      </div>
+      ${h.can.track ? html`<div class="below">
+        ${this._filling()}
+        ${chips(this, h.recorded)}
+        ${h.can.events ? eventList(this, h.recorded, { limit: this._limit, names: true }) : nothing}
+        ${this._more ? html`<button class="pill" style="margin:14px auto 0;display:flex" @click=${() => (this._limit += PAGE * 2)}>Show more</button>` : nothing}
+      </div>` : nothing}
+      ${chooser(this)}
+      ${this._ask ? html`<hc-sheet fixed label="Sound every siren?" @hc-close=${() => (this._ask = "")}>
+        <p class="ask">All ${sirens} cameras that have one, for a minute or until you stop them.</p>
+        <div class="btns"><button class="btn" @click=${() => this.renderRoot.querySelector("hc-sheet").close()}>Cancel</button><button class="btn red" @click=${this._soundAll}>${icon(mdiAlarmLight)}Sound them all</button></div>
+      </hc-sheet>` : nothing}
+    </div>`;
+  }
+
+  _places() {
+    const { house: { cameras }, _size: size } = this;
+    if (this._at?.cameras !== cameras || this._at.size !== size) this._at = { cameras, size, ...arrange(cameras, size[0] - (size[0] >= 900 ? 32 : 12), size[1]) };
+    return this._at;
+  }
+
+  /** After the first start: the days before come from the recorder's recordings, which takes hours. */
+  _filling() {
+    const { first, filling, now } = this.house.live || {};
+    if (!first) return nothing;
+    const days = Math.round((now - filling) / 86400);
+    const on = day(first * 1000, this.hass.locale);
+    const some = now - first < 1e9 && now - first > 3600; // (1: nothing yet)
+    return html`<div class="filling">${icon(mdiHistory)}<span>The last ${days === 1 ? "day is" : `${days} days are`} being filled in from the recorder.${some
+      ? ` So far: back to ${/^(Today|Yesterday)$/.test(on) ? on.toLowerCase() : on}, ${clock(first * 1000, this.hass.locale)}.` : ""}</span></div>`;
+  }
+
+  /** On a tile: its light is on (a tap turns it off). */
+  _marks(c) {
+    const { hass } = this;
+    const lit = hass.states[c.light]?.state === "on";
+    if (!lit) return nothing;
+    const press = (fn) => (e) => {
+      e.stopPropagation();
+      fn();
+    };
+    return html`<span class="marks">
+      <button aria-label="Turn ${c.name}'s light off" @click=${press(() => hass.callService("light", "turn_off", { entity_id: c.light }))}>${icon(mdiFlashlight)}</button>
+    </span>`;
+  }
+
+  /** Open a camera; the grid stays asleep under it. */
+  _show(id, what) {
+    this._stop();
+    this._opening = true;
+    open(id, what).catch((e) => {
+      this._opening = false;
+      this.requestUpdate();
+      console.warn("nvr-timeline:", e.message);
+    });
+  }
+}
+
+customElements.get("home-cameras") || customElements.define("home-cameras", HomeCameras);

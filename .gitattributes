@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.png binary
+*.webp binary
+nvr_timeline/app/static/view.js linguist-generated
+nvr_timeline/app/static/hls.light.min.js linguist-vendored

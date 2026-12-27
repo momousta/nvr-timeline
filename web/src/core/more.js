@@ -1,0 +1,65 @@
+/**
+ * Cameras Home Assistant has besides the recorder's: a Ring doorbell, or any other it shows live. Which of them are here too
+ * is chosen on the page (parts.js) and kept by the app. The page asks Home Assistant for them itself, as whoever is looking:
+ * the app has no way in there, and needs none.
+ */
+import { last } from "./keep.js";
+
+const STREAM = 2; // Home Assistant's CameraEntityFeature.STREAM
+const DURATION = 16; // SirenEntityFeature.DURATION
+const SHAPE = [448, 256]; // until it has shown its own
+const WIDE = 2;
+
+const can = new Map(); // entity -> what Home Assistant says it can do
+
+/** -> { frontend_stream_types, two_way_audio }; nothing of it when Home Assistant doesn't answer. */
+async function ability(hass, id) {
+  if (!can.has(id)) {
+    const answer = await hass.callWS({ type: "camera/capabilities", entity_id: id }).catch(() => null);
+    if (!answer) return {};
+    can.set(id, answer);
+  }
+  return can.get(id);
+}
+
+const streams = (s) => s?.entity_id.startsWith("camera.") && !!(s.attributes.supported_features & STREAM);
+const mates = (hass, id) => {
+  const device = hass.entities?.[id]?.device_id;
+  return device ? Object.values(hass.entities).filter((e) => e.device_id === device && hass.states[e.entity_id]).map((e) => hass.states[e.entity_id]) : [];
+};
+
+/** Its device's name ("Front Door", not "Front Door Live view"), unless that device has more than one. */
+function nameOf(hass, id) {
+  const device = hass.devices?.[hass.entities?.[id]?.device_id];
+  const name = mates(hass, id).filter(streams).length === 1 && (device?.name_by_user || device?.name);
+  return name || hass.states[id].attributes.friendly_name || id;
+}
+
+/** A camera on a Reolink recorder, as Home Assistant's Reolink integration has it: it is here already. */
+const recorded = (hass, id) => hass.entities?.[id]?.platform === "reolink" && !!hass.devices?.[hass.entities[id].device_id]?.via_device_id;
+
+/** What can be added: [{ id, name }]. */
+export async function offered(hass) {
+  const ids = Object.values(hass.states).filter(streams).map((s) => s.entity_id).filter((id) => !recorded(hass, id));
+  const live = await Promise.all(ids.map(async (id) => (await ability(hass, id)).frontend_stream_types?.includes("web_rtc")));
+  return ids.filter((_, i) => live[i]).map((id) => ({ id, name: nameOf(hass, id) })).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** One of them, as the view knows its cameras; null while Home Assistant doesn't have it. */
+export async function describeOther(hass, id) {
+  if (!hass?.states[id]) return null;
+  const near = mates(hass, id);
+  const find = (domain, test = () => true) => near.find((s) => s.entity_id.startsWith(`${domain}.`) && test(s.attributes))?.entity_id || "";
+  const shape = last(id)?.shape || SHAPE;
+  const ring = hass.devices?.[hass.entities?.[id]?.device_id]?.manufacturer === "Ring";
+  const bell = find("event", (a) => a.device_class === "doorbell");
+  return {
+    id, name: nameOf(hass, id), other: true, online: hass.states[id].state !== "unavailable", hidden: false, rotate: 0,
+    wide: shape[0] / shape[1] >= WIDE, cells: { 2: shape }, live: id, hd: "", talk: !!(await ability(hass, id)).two_way_audio,
+    light: find("light"), detect: bell ? { visitor: bell } : {},
+    siren: find("siren", (a) => ring || a.supported_features & DURATION), // only one that ends by itself (Ring's: after half a minute)
+    battery: near.some((s) => s.attributes.device_class === "battery" && Number(s.state) >= 0), // live only when it is opened (a wired one's is "unknown")
+    // While somebody watches a Ring camera it tells nobody who rings or moves: not live all day on a tablet on the wall.
+    brief: ring,
+  };
+}

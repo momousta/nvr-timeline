@@ -1,0 +1,16 @@
+{
+  "name": "nvr-timeline-view",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "The page of the NVR Timeline add-on. Built into nvr_timeline/app/static/.",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test --experimental-strip-types test/"
+  },
+  "devDependencies": {
+    "@mdi/js": "7.4.47",
+    "esbuild": "0.28.2",
+    "lit": "3.3.3"
+  }
+}
