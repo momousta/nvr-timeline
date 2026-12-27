@@ -23,8 +23,13 @@ profile nvr_timeline flags=(attach_disconnected,mediate_deleted) {
   @{PROC}/{,**} r,
   /sys/{,**} r,
 
-  # Its options, and the pictures of the time track. Of Home Assistant's folders it has none.
+  # Its options, what was chosen on its page, and the pictures of the time track.
   /data/options.json r,
   /data/ r,
+  /data/settings.json rw,
+  /data/.settings.json.*.tmp rw,
   /data/timeline/{,**} rwk,
+
+  # Of Home Assistant's folders only this one: the pictures of its messages to the phones.
+  /media/nvr_timeline/{,**} rwk,
 }

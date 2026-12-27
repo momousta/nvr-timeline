@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -15,15 +16,21 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from aiohttp import web  # noqa: E402
 
 import discover  # noqa: E402
+from alerts import Alerts  # noqa: E402
 from controls import Controls  # noqa: E402
 from cut import Cutter, player_clock  # noqa: E402
 from events import Events  # noqa: E402
 from exports import Exports  # noqa: E402
+from first import WHERE, FirstStart, nobody  # noqa: E402
+from home import Home  # noqa: E402
+from others import Others  # noqa: E402
 from past import KeyReader  # noqa: E402
 from play import Players  # noqa: E402
-from reolink import Credentials, NvrAuthError, NvrClient, NvrError, NvrGoneError, load_credentials  # noqa: E402
+from reolink import Credentials, NvrAuthError, NvrClient, NvrError, NvrGoneError, NvrPortError, load_credentials  # noqa: E402
 from replay import ReplayJob  # noqa: E402
 from server import Server  # noqa: E402
+from settings import Settings  # noqa: E402
+from shots import Shots  # noqa: E402
 from streams import Streams  # noqa: E402
 from talk import TalkManager  # noqa: E402
 from timeline import Timeline  # noqa: E402
@@ -32,10 +39,14 @@ VERSION = os.environ.get("NT_VERSION", "dev")
 OPTIONS = os.environ.get("NT_OPTIONS", "/data/options.json")
 STATIC = os.environ.get("NT_STATIC", os.path.join(os.path.dirname(os.path.abspath(__file__)), "static"))
 EXPORTS = os.environ.get("NT_EXPORTS", "/tmp/exports")  # pictures waiting to be downloaded
-PICTURES = Path(os.environ.get("NT_DATA", "/data")) / "timeline"
+DATA = Path(os.environ.get("NT_DATA", "/data"))
+PICTURES = DATA / "timeline"
+FOR_PHONES = Path(os.environ.get("NT_FOR_PHONES", "/media/nvr_timeline"))  # Home Assistant's media: a phone can only fetch a message's picture from there
 PORT = int(os.environ.get("NT_PORT", "8099"))
 LOOK_S = 300  # how often it looks for a new camera, or a new name
 AGAIN_S = 20
+SOON_S = 3  # a port was just switched on
+VIDEOS_GB = 5  # room for the videos of cameras without a recorder
 _LOGGER = logging.getLogger("nvr_timeline")
 
 
@@ -48,21 +59,17 @@ def read_options() -> dict:
 
 
 def gone(c: Credentials, closed: bool) -> str:
-    """The recorder doesn't answer: what to look at, for somebody who has just typed its address in."""
-    if closed:
-        port = f"its {'HTTPS' if c.use_https else 'HTTP'} port ({c.port}) is closed"
-        https = "" if c.use_https else " If only HTTPS is on there, switch on \"Ask over https\" on this app's Configuration tab."
-        return (f"{c.host} is there, but {port}. If that is the recorder, turn the port on in the Reolink app: its settings, Network, Advanced, "
-                f"Port settings (or Server settings).{https}")  # fmt: skip
-    return f"Nothing answers at {c.host}. Is the recorder on, and is that its address? It is on this app's Configuration tab; restart the app after a change."
+    """The recorder doesn't answer: what to look at."""
+    return f"{c.host} is there, but its {'HTTPS' if c.use_https else 'HTTP'} port ({c.port}) is closed. {WHERE}" if closed else nobody(c.host)
 
 
 async def look(server: Server, nvr: NvrClient, streams: Streams, controls: Controls, timeline: Timeline, events: Events, options: dict) -> None:
     """Find the cameras, and keep up with them. What goes wrong is said on the page."""
     while True:
-        wait, odd = AGAIN_S, None
-        server.exports.prune()
+        wait, odd, ask = AGAIN_S, None, False
         try:
+            server.exports.prune()
+            await server.alerts.shots.tidy()
             recorder, cameras = await discover.find(nvr, options)
             if cameras != server.cameras:
                 await streams.use(cameras)
@@ -70,16 +77,20 @@ async def look(server: Server, nvr: NvrClient, streams: Streams, controls: Contr
                 server.cutter.rotations = {c.channel: c.rotate for c in cameras if c.rotate}
                 events.use(cameras)
                 await timeline.use(cameras)
+                await server.alerts.use(cameras)
                 _LOGGER.info("%s, firmware %s: %d cameras: %s", recorder["model"], recorder["firmware"], len(cameras),
                              ", ".join(f"{c.name} ({c.channel + 1}{'' if c.online else ', away'})" for c in cameras))  # fmt: skip
             await nvr.utc_offset()
             server.recorder, server.problem, wait = recorder, "", LOOK_S
         except NvrAuthError as err:
-            problem = ("Type the recorder's address and login into this app's Configuration tab, then restart it." if str(err).startswith("no address")
-                       else f"The recorder refused the login ({err}). Check it in this app's Configuration tab, then restart it.")  # fmt: skip
-            wait = 300  # a recorder locks a user out after a few wrong logins
-        except NvrGoneError as err:
-            problem = gone(load_credentials(options), err.closed)
+            problem = "The recorder's address and login are missing." if str(err).startswith("no address") else f"The recorder refused the login ({err})."
+            wait, ask = 300, True  # a recorder locks a user out after a few wrong logins
+        except (NvrGoneError, NvrPortError) as err:
+            there = isinstance(err, NvrPortError) or err.closed
+            if there and await server.first.open_ports():
+                wait, problem = SOON_S, "Switching on the recorder's ports\u2026"
+            else:
+                problem, ask = (f"The recorder: {err}.", False) if isinstance(err, NvrPortError) else (gone(load_credentials(options), err.closed), True)
         except NvrError as err:
             problem = (f"Something answers at {nvr.host}, but not the way a Reolink recorder does ({str(err)[7:]}). Is that the recorder's address?"
                        if str(err).startswith("Login: ") else f"The recorder: {err}.")  # fmt: skip
@@ -90,7 +101,10 @@ async def look(server: Server, nvr: NvrClient, streams: Streams, controls: Contr
             if problem != server.problem:
                 _LOGGER.warning("%s", problem, exc_info=odd)
             server.problem = problem
-        await asyncio.sleep(wait)
+        server.asks = ask
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(server.first.again.wait(), wait)
+        server.first.again.clear()
 
 
 async def run() -> None:
@@ -116,8 +130,16 @@ async def run() -> None:
     events = Events(PICTURES, keep, min(keep, past), nvr, credentials, reader)
     await timeline.start()
     await events.start()
-    server = Server(VERSION, STATIC, nvr, streams, controls, TalkManager(credentials), exports, timeline, events, players, cutter)
-    server.keep_others(PICTURES / "others.json")
+    home = Home()
+    settings = Settings(DATA / "settings.json", before=PICTURES)
+    shots = Shots(FOR_PHONES)
+    others = Others(home, settings, timeline, events, shots, round(float(options.get("videos_gb") or VIDEOS_GB) * 1e9))
+    await others.keeper.start()
+    alerts = Alerts(home, settings, credentials, shots, streams.rtsp)
+    others.keeper.on_moved = alerts.happened
+    await home.start()
+    await alerts.listen()  # to its buttons already: a doorbell's messages don't wait for the recorder
+    server = Server(VERSION, STATIC, nvr, streams, controls, TalkManager(credentials), exports, timeline, events, players, cutter, others, alerts, FirstStart(home, options, nvr))
     runner = web.AppRunner(server.app(), access_log=None, shutdown_timeout=3)
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", PORT).start()
@@ -131,6 +153,9 @@ async def run() -> None:
     for t in tasks:
         t.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
+    await alerts.close()
+    await others.close()
+    await home.close()
     await events.close()
     await timeline.close()  # what isn't on disk yet comes first: Home Assistant doesn't wait for long
     await cutter.close()

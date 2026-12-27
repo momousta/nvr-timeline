@@ -5,6 +5,8 @@ own protocol (findAlarmVideo): the last days once, and for what is new every few
 two minutes. Each event gets a small picture from the recording. Movement the recorder has no name for is left out: there
 are hundreds a day.
 
+Cameras without a recorder have theirs here too (keeper.py): what happened, and the video of it, if there is one.
+
 On disk: e/<UTC day>.json and t/<UTC day>/<camera>_<kind>_<start>.jpg.
 """
 
@@ -32,7 +34,7 @@ from taps import KeyDecoder, upright
 
 _LOGGER = logging.getLogger("nvr_timeline.events")
 KINDS = {"people": "person", "face": "person", "vehicle": "vehicle", "dog_cat": "pet", "visitor": "visitor", "package": "package"}
-TYPES = {"person": "person", "vehicle": "car", "pet": "animal", "visitor": "visitor", "package": "visitor"}  # kind -> what the page calls it
+TYPES = {"person": "person", "vehicle": "car", "pet": "animal", "visitor": "visitor", "package": "visitor", "motion": "motion", "live": "live"}  # kind -> what the page calls it
 NAME = re.compile(r"([a-z]+)_(\d{9,11})")
 WATCHED_S = 40  # an open page asks for news every 10 s
 PAUSE_S, QUIET_PAUSE_S, TROUBLE_PAUSE_S = 15, 120, 15
@@ -96,7 +98,11 @@ class Events:
         self.cams: list[Camera] = []
         self.revs: dict[str, str] = {}
         self.hidden: set[str] = set()  # types nobody here wants to see: chosen on the page, the same on every device
-        self._days: dict[int, dict] = {}  # UTC day -> {"until": {camera: asked up to}, "cams": {camera: [[start, kind, seconds]]}}
+        self.also: set[str] = set()  # cameras without a recorder that are on the page
+        # UTC day -> {"until": {camera: asked up to}, "cams": {camera: [[start, kind, seconds]]}}. Without a recorder: the seconds of
+        # its video (0: there is none), and as a fourth how much later than the start that begins.
+        self._days: dict[int, dict] = {}
+        self._writing = asyncio.Lock()
         self._have: set[tuple[str, str, int]] = set()  # events with a picture: (camera, kind, start)
         self._tries: dict[tuple[str, str, int], int] = {}
         self._wanted: dict[tuple[str, str, int], None] = {}  # pictures a page is waiting for, the last asked last
@@ -136,8 +142,9 @@ class Events:
             except (OSError, ValueError, KeyError, TypeError) as err:
                 _LOGGER.warning("%s is unreadable (%s)", p, err)
         for p in (self.root / "t").glob("*/*.jpg"):
-            cam, _, rest = p.stem.partition("_")
-            if m := NAME.fullmatch(rest):
+            cam, _, rest = p.stem.rpartition("_")
+            cam, _, kind = cam.rpartition("_")
+            if m := NAME.fullmatch(f"{kind}_{rest}"):
                 self._have.add((cam, m[1], int(m[2])))
 
     # ── for the page ──
@@ -153,7 +160,28 @@ class Events:
 
     def day(self, day: int) -> dict:
         """camera -> [[start (epoch s), kind, seconds]]"""
-        return {cam: events for cam, events in self._days.get(day, {}).get("cams", {}).items() if events}
+        return {cam: events for cam, events in self._days.get(day, {}).get("cams", {}).items() if events and (cam in self.also or "." not in cam)}
+
+    # ── cameras without a recorder ──
+    async def add(self, cam: str, at: float, kind: str, seconds: float = 0, begins: float = 0) -> None:
+        """Something happened there, or its video is ready (or gone)."""
+        at = int(at)
+        day = self._days.setdefault(at // DAY, {"until": {}, "cams": {}})
+        day["cams"][cam] = sorted([e for e in day["cams"].get(cam, []) if e[:2] != [at, kind]] + [[at, kind, seconds, begins]])
+        self._tell(at // DAY)
+        await self._save_day(at // DAY)
+
+    def last(self, cam: str, kinds: tuple[str, ...], since: float) -> tuple[int, str] | None:
+        """The last of these that began after a moment."""
+        found = [(e[0], e[1]) for day in (int(since // DAY), int(since // DAY) + 1) for e in self._days.get(day, {}).get("cams", {}).get(cam, []) if e[1] in kinds and e[0] >= since]
+        return max(found, default=None)
+
+    def has_picture(self, cam: str, kind: str, at: int) -> bool:
+        return (cam, kind, at) in self._have
+
+    def put_picture(self, cam: str, kind: str, at: int, jpeg: bytes) -> None:
+        write_atomic(self._path((cam, kind, at)), jpeg)
+        self._have.add((cam, kind, at))
 
     def asking(self, now: float) -> list[int]:
         """The UTC days of which some camera's events aren't known at all yet."""
@@ -177,11 +205,11 @@ class Events:
     # ── asking the recorder ──
     async def _run(self) -> None:
         errors, next_look = 0, 0.0
-        while self.works:
+        while True:
             pause = PAUSE_S if time.monotonic() - self._watched < WATCHED_S else QUIET_PAUSE_S
             self._news.clear()
             try:
-                for day, cam in self._due(time.time()):
+                for day, cam in self._due(time.time()) if self.works else ():
                     await self._ask(cam, day, time.time())
                     self._work.set()
                 errors = 0
@@ -189,7 +217,7 @@ class Events:
             except Exception as err:  # noqa: BLE001  (also an answer nobody has seen yet, from another model)
                 await self._hang_up()
                 errors += 1
-                if errors == 3 and re.search(r"cmd 27\d: status", str(err)) and not self._days:
+                if errors == 3 and re.search(r"cmd 27\d: status", str(err)) and not any(d["until"] for d in self._days.values()):
                     self.works = False
                     _LOGGER.warning("This recorder doesn't list what its cameras saw (%s): there are no markers for people and cars", err)
                 (_LOGGER.warning if errors in (3, 50) else _LOGGER.debug)("What the cameras saw: %s: %s", type(err).__name__, err)
@@ -219,13 +247,19 @@ class Events:
             begin = max(day * DAY, min([int(until) - OVERLAP_S, *(at for at, _, s in old if at + s >= until - OVERLAP_S)]))
         found = await self.find(cam.channel, begin, min(now, over)) if begin < over else []
         events = [e for e in old if e[0] < begin] + [e for e in found if begin <= e[0] < over]
-        self._days[day] = held
+        held = self._days.setdefault(day, held)
         held["until"][cam.id] = round(now)
         if events != old:
             held["cams"][cam.id] = events
             self._tell(day)
         if events != old or now >= over + SETTLED_S:
-            await asyncio.to_thread(write_atomic, self.root / "e" / f"{day}.json", json.dumps(held, separators=(",", ":")).encode())
+            await self._save_day(day)
+
+    async def _save_day(self, day: int) -> None:
+        async with self._writing:
+            if day not in self._days:
+                return  # it was deleted meanwhile
+            await asyncio.to_thread(write_atomic, self.root / "e" / f"{day}.json", json.dumps(self._days[day], separators=(",", ":")).encode())
 
     async def find(self, channel: int, begin: float, end: float) -> list[list]:
         """What a camera saw between two moments (epoch s), in order."""
@@ -297,7 +331,7 @@ class Events:
         if self.reader.busy():
             return None
         for day in sorted(self._days, reverse=True):
-            for at, kind, cam in sorted(((a, k, c) for c, events in self._days[day]["cams"].items() for a, k, _ in events), reverse=True):
+            for at, kind, cam in sorted(((e[0], e[1], c) for c, events in self._days[day]["cams"].items() if c in cams for e in events), reverse=True):
                 if found := job((cam, kind, at)):
                     return found
         return None
@@ -338,8 +372,9 @@ class Events:
             del self._days[day]
             self.revs.pop(str(day), None)
             (self.root / "e" / f"{day}.json").unlink(missing_ok=True)
-        for p in (self.root / "t").glob("*"):
-            if p.name.isdigit() and int(p.name) < oldest:
-                shutil.rmtree(p, ignore_errors=True)
+        for kept in ("t", "v"):
+            for p in (self.root / kept).glob("*"):
+                if p.name.isdigit() and int(p.name) < oldest:
+                    shutil.rmtree(p, ignore_errors=True)
         self._have = {k for k in self._have if k[2] // DAY >= oldest}
         self._tries = {k: n for k, n in self._tries.items() if k[2] // DAY >= oldest}

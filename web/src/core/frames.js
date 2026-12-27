@@ -83,9 +83,9 @@ export class Frames {
   }
 
   /** The latest picture at or before t (s), at most `back` seconds old: { level, cell, t } or null. */
-  latest(cam, t, back = DAY) {
+  latest(cam, t, back = DAY, levels = this.fine) {
     let best = null;
-    for (const level of this.fine) {
+    for (const level of levels) {
       const L = this.levels[level];
       const perDay = DAY / L.step;
       const cell = Math.floor(t / L.step);

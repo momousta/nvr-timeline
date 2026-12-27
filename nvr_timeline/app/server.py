@@ -2,6 +2,7 @@
 
     GET  /                          the page (static/)
     GET  /timeline/cameras.json     the cameras, or what is missing before there are any
+    GET  /timeline/v/<camera>/<event>.mp4  the video of what happened at a camera without a recorder; ?save: as a file with a name
     GET  /timeline/live.json        what the page asks every few seconds: today's pictures, and which other days have changed
     GET  /timeline/i/<day>.json     which pictures of a day there are (days since 1970, UTC)
     GET  /timeline/f/<camera>/<level>/<day>/<sheet>.jpg   twelve or more of them (sheets.py)
@@ -20,6 +21,14 @@
     POST /api/light                 {cameras: [id], on}
     POST /api/show                  {hidden: [type]}  what nobody here wants to see: person, car, animal, visitor
     POST /api/others                {cameras: [entity]}  which of Home Assistant's own cameras show here too
+    POST /api/motion                {camera: entity, on}  does a movement there make a video?
+    POST /api/watch                 {camera: entity, on}  somebody watches it (told every few seconds), or has stopped -> {filmed}
+    POST /api/phones                {phones: [id]}  which phones are called when somebody rings, and told what the cameras see
+    POST /api/alerts                {alerts: {camera: [type]}}  what they are told: person, car, animal, motion
+    POST /api/snooze                {cameras: [id], until: <ms>}  nothing about these until then; 0: again at once
+    POST /api/ring                  {camera: entity}  a try: calls them
+    GET  /api/ring/<camera>/<name>  {fresh, test}: did somebody just ring there, and was it only a try? (Answer's link asks before it opens the microphone)
+    POST /api/setup                 {address, username, password}  the recorder, at the first start; for administrators of Home Assistant
     POST /api/siren                 {camera: id | "all", seconds}; 0 stops it
     POST /api/save                  ?channel=&time=<ms>&title=  a picture from the screen -> {url, file}: named and dated
     GET  /export/<id>/<file>        a picture or a part, as an attachment (kept 30 minutes)
@@ -36,7 +45,6 @@ import os
 import re
 import shutil
 import time
-from pathlib import Path
 from typing import Awaitable, Callable
 from urllib.parse import quote
 
@@ -44,17 +52,19 @@ import aiohttp
 from aiohttp import WSCloseCode, WSMsgType, web
 
 import hls
+from alerts import NAMES, Alerts
 from baichuan import BcError
 from controls import MAX_SIREN_S, Controls
 from cut import MAX_CUT_S, Cutter
 from discover import Camera
 from events import Events
 from exports import MAX_SNAPSHOT_BYTES, Exports, clean_title, file_name, image_type, jpeg_with_time, local_time
+from first import FirstStart
 from fmp4mux import MuxError
+from others import Others
 from play import Players
 from reolink import STREAMS, NvrClient, NvrError
 from replay import ReplayJob, Superseded
-from sheets import write_atomic
 from streams import Streams
 from talk import RATE as TALK_RATE
 from talk import TalkError, TalkManager
@@ -62,13 +72,15 @@ from timeline import Timeline
 
 _LOGGER = logging.getLogger("nvr_timeline.server")
 ALLOWED = frozenset(filter(None, os.environ.get("NT_ALLOWED", "172.30.32.2,127.0.0.1,::1").split(",")))  # the ingress gateway, and this container
-SHEET = re.compile(r"(ch\d{1,2})/(2|1|h|o)/(\d{5})/(\d{1,9})\.jpg")
+SHEET = re.compile(r"(ch\d{1,2}|camera\.[a-z0-9_]{1,200})/(2|1|h|o)/(\d{5})/(\d{1,9})\.jpg")
 NO_STORE = {"Cache-Control": "no-store"}
 FOREVER = {"Cache-Control": "private, max-age=31536000, immutable"}
 STATIC = ("view.js", "hls.light.min.js")
+LOOKING = "Looking for the cameras…"
 CLIENT = re.compile(r"[A-Za-z0-9_-]{1,64}")
 OTHER = re.compile(r"camera\.[a-z0-9_]{1,200}")
 MOST_OTHERS = 24
+LONGEST_SNOOZE_S = 7 * 86400
 TALK_IDLE_S, TALK_MAX_S = 20.0, 600.0
 INIT_S = 20.0
 PART_BYTES_S = {"sub": 170_000, "main": 2_000_000}  # a second of a part, at most
@@ -80,16 +92,20 @@ def error(status: int, code: str, message: str) -> web.Response:
     return web.json_response({"error": code, "message": message}, status=status, headers=NO_STORE)
 
 
+def user_of(request: web.Request) -> str:
+    """Who is looking: the ingress says so, and takes out what a browser says about it."""
+    return request.headers.get("X-Remote-User-Id", "")
+
+
 class Server:
-    def __init__(self, version: str, static: str, nvr: NvrClient, streams: Streams, controls: Controls, talk: TalkManager, exports: Exports, timeline: Timeline, events: Events, players: Players, cutter: Cutter) -> None:
+    def __init__(self, version: str, static: str, nvr: NvrClient, streams: Streams, controls: Controls, talk: TalkManager, exports: Exports, timeline: Timeline, events: Events, players: Players, cutter: Cutter, others: Others, alerts: Alerts, first: FirstStart) -> None:
         self.version, self.static = version, static
         self.nvr, self.streams, self.controls, self.talk, self.exports = nvr, streams, controls, talk, exports
-        self.timeline, self.events, self.players, self.cutter = timeline, events, players, cutter
+        self.timeline, self.events, self.players, self.cutter, self.others, self.alerts, self.first = timeline, events, players, cutter, others, alerts, first
         self.cameras: list[Camera] = []
         self.recorder: dict = {}
-        self.others: list[str] = []  # cameras of Home Assistant's own that show here too: chosen on the page
-        self._others_file: Path | None = None
-        self.problem = "Looking for the cameras…"
+        self.problem = LOOKING
+        self.asks = False  # the page may ask for the recorder's address and login
         self.started = time.time()
         self._session: aiohttp.ClientSession | None = None
         self._open: set[web.WebSocketResponse] = set()
@@ -101,11 +117,14 @@ class Server:
             ("GET", "/", self.index), ("GET", "/static/{file}", self.file), ("GET", "/timeline/cameras.json", self.cameras_json),
             ("GET", "/timeline/live.json", self.live_json), ("GET", "/timeline/i/{day}.json", self.day_json),
             ("GET", "/timeline/f/{sheet:.+}", self.sheet), ("GET", "/timeline/e/{day}.json", self.events_json), ("GET", "/timeline/t/{camera}/{name}.jpg", self.event_picture),
+            ("GET", "/timeline/v/{camera}/{name}.mp4", self.video),
             ("GET", "/api/live", self.live), ("GET", "/api/talk", self.talking),
             ("POST", "/api/play", self.play), ("GET", "/api/status/{name}", self.status), ("POST", "/api/stop/{name}", self.stop),
             ("GET", "/hls/{name}/index.m3u8", self.playlist), ("GET", "/hls/{name}/init.mp4", self.init), ("GET", "/hls/{name}/{segment}", self.segment),
             ("POST", "/api/cut", self.cut), ("GET", "/api/cut/{id}", self.cut_status), ("POST", "/api/cut/{id}/cancel", self.cut_cancel),
             ("GET", "/api/state", self.state), ("POST", "/api/light", self.light), ("POST", "/api/siren", self.siren), ("POST", "/api/show", self.show), ("POST", "/api/others", self.set_others),
+            ("POST", "/api/motion", self.set_motion), ("POST", "/api/watch", self.watch), ("POST", "/api/phones", self.set_phones), ("POST", "/api/alerts", self.set_alerts), ("POST", "/api/snooze", self.snooze), ("POST", "/api/ring", self.try_ring), ("GET", "/api/ring/{camera}/{name}", self.ring),
+            ("POST", "/api/setup", self.set_up),
             ("POST", "/api/save", self.save), ("GET", "/export/{id}/{file}", self.export), ("GET", "/api/health", self.health),
         ):  # fmt: skip
             app.router.add_route(method, path, handler)
@@ -140,10 +159,10 @@ class Server:
             return error(400, "bad_request", "That request makes no sense here")
 
     def _rev(self) -> str:
-        return hashlib.sha256(json.dumps([self._can(), sorted(self.events.hidden), self.others, *(c.public() for c in self.cameras)]).encode()).hexdigest()[:10]
+        return hashlib.sha256(json.dumps([self._can(), sorted(self.events.hidden), self.others.public(), self.alerts.public(), *(c.public() for c in self.cameras)]).encode()).hexdigest()[:10]
 
     def _can(self) -> dict:
-        return {"track": self.timeline.on, "play": True, "events": self.events.works}
+        return {"track": self.timeline.on, "play": True, "events": self.events.works or bool(self.events.also)}
 
     # ── the page ──
     async def index(self, _request: web.Request) -> web.Response:
@@ -158,11 +177,12 @@ class Server:
             return error(404, "not_found", "Not found")
         return web.FileResponse(os.path.join(self.static, name), headers={**(FOREVER if request.query_string else NO_STORE), "Content-Type": "text/javascript"})
 
-    async def cameras_json(self, _request: web.Request) -> web.Response:
+    async def cameras_json(self, request: web.Request) -> web.Response:
         return web.json_response({
+            "setup": await self.first.public(user_of(request)) if self.asks and not self.cameras else None,
             "rev": self._rev(), "problem": self.problem, "recorder": self.recorder, "levels": self.timeline.levels(), "fine": list(self.timeline.levels()),
-            "can": self._can(), "hidden": sorted(self.events.hidden), "others": self.others,
-            "cameras": [{**c.public(), "cells": self.timeline.cells(c)} for c in self.cameras],
+            "can": self._can(), "hidden": sorted(self.events.hidden), **self.others.public(), **self.alerts.public(),
+            "cameras": [{**c.public(), "cells": self.timeline.cells(c.cell)} for c in self.cameras],
         }, headers=NO_STORE)  # fmt: skip
 
     async def live_json(self, _request: web.Request) -> web.Response:
@@ -171,20 +191,32 @@ class Server:
         return web.json_response({"now": round(now, 1), **self.timeline.live(now), "e": self.events.revs, "asking": self.events.asking(now), "cameras": self._rev(), "problem": self.problem}, headers=NO_STORE)
 
     async def day_json(self, request: web.Request) -> web.Response:
-        return web.json_response(self.timeline.store.coverage.day(int(request.match_info["day"])), headers=FOREVER)  # (its address has its revision)
+        return web.json_response(self.timeline.day(int(request.match_info["day"])), headers=NO_STORE)
 
     async def sheet(self, request: web.Request) -> web.StreamResponse:
         m = SHEET.fullmatch(request.match_info["sheet"])
         path = self.timeline.root / "f" / m[1] / m[2] / m[3] / f"{m[4]}.jpg" if m else None
-        if path is None or not path.exists():
+        if path is None or not self.timeline.shows(m[1]) or not path.exists():
             return error(404, "not_found", "No such picture")
         return web.FileResponse(path, headers=FOREVER)  # (its address says how many pictures are in it)
 
     async def events_json(self, request: web.Request) -> web.Response:
         return web.json_response(self.events.day(int(request.match_info["day"])), headers=NO_STORE)
 
+    async def video(self, request: web.Request) -> web.StreamResponse:
+        camera, name = request.match_info["camera"], request.match_info["name"]
+        path = self.others.keeper.video(camera, name)
+        if path is None or not path.exists():
+            return error(404, "gone", "There is no video of this any more")
+        headers = dict(FOREVER)
+        if "save" in request.query:
+            title, at = clean_title(self.others.by_id(camera).name), int(name.rsplit("_", 1)[1])
+            headers["Content-Disposition"] = f'attachment; filename="{file_name(title, local_time(at * 1000, self.nvr.cached_offset()), "mp4")}"'
+        return web.FileResponse(path, headers=headers)
+
     async def event_picture(self, request: web.Request) -> web.StreamResponse:
-        path = self.events.picture(request.match_info["camera"], request.match_info["name"])
+        cam = request.match_info["camera"]
+        path = self.events.picture(cam, request.match_info["name"]) if self.timeline.shows(cam) else None
         if path is None or not path.exists():
             return error(404, "not_yet", "It is being made")  # (at once: a browser has few connections, and the page asks again)
         return web.FileResponse(path, headers=FOREVER)
@@ -382,6 +414,18 @@ class Server:
         self.cutter.cancel(request.match_info["id"])
         return web.json_response({}, headers=NO_STORE)
 
+    # ── the first start ──
+    async def set_up(self, request: web.Request) -> web.Response:
+        if not await self.first.may(user_of(request)):
+            return error(403, "not_you", "Only an administrator of Home Assistant can do this.")
+        d = await request.json()
+        try:
+            await self.first.connect(str(d["address"]), str(d["username"]), str(d["password"]))
+        except NvrError as err:
+            return error(422, "not_yet", str(err))
+        self.problem, self.asks = LOOKING, False
+        return web.json_response({}, headers=NO_STORE)
+
     # ── light, siren ──
     async def state(self, _request: web.Request) -> web.Response:
         return web.json_response(await self.controls.state(), headers=NO_STORE)
@@ -390,21 +434,62 @@ class Server:
         await self.events.hide([str(t) for t in (await request.json())["hidden"]])
         return await self.state(request)
 
-    def keep_others(self, path: Path) -> None:
-        self._others_file = path
-        try:
-            self.others = [i for i in json.loads(path.read_text()) if OTHER.fullmatch(i)]
-        except (OSError, ValueError, TypeError):
-            pass  # none chosen yet
-
+    # ── cameras of Home Assistant's own ──
     async def set_others(self, request: web.Request) -> web.Response:
-        """Only their names are kept here: the page asks Home Assistant for their video, with the rights of whoever is looking."""
         ids = list(dict.fromkeys(str(i) for i in (await request.json())["cameras"]))
         if len(ids) > MOST_OTHERS or not all(OTHER.fullmatch(i) for i in ids):
             raise ValueError
-        self.others = ids
-        await asyncio.to_thread(write_atomic, self._others_file, json.dumps(ids).encode())
+        await self.others.choose(ids)
         return await self.state(request)
+
+    async def set_motion(self, request: web.Request) -> web.Response:
+        d = await request.json()
+        if not self.others.by_id(str(d["camera"])):
+            raise ValueError
+        await self.others.settings.put(motion={**self.others.settings["motion"], str(d["camera"]): bool(d["on"])})
+        return await self.state(request)
+
+    async def watch(self, request: web.Request) -> web.Response:
+        d = await request.json()
+        return web.json_response({"filmed": self.others.keeper.watch(str(d["camera"]), bool(d["on"]))}, headers=NO_STORE)
+
+    async def set_phones(self, request: web.Request) -> web.Response:
+        there = [p["id"] for p in self.others.home.phones]
+        wanted = {str(p) for p in (await request.json())["phones"]}
+        if not wanted <= set(there):
+            raise ValueError
+        await self.others.settings.put(phones=sorted(wanted))
+        await self.alerts.listen()
+        return await self.state(request)
+
+    def _cams(self, ids) -> list[str]:
+        """Names of cameras, also of one that has an alert and is gone meanwhile."""
+        ids = [str(i) for i in ids]
+        if not set(ids) <= {c.id for c in self.cameras} | {o.id for o in self.others.found} | set(self.alerts.settings["alerts"]):
+            raise ValueError
+        return ids
+
+    async def set_alerts(self, request: web.Request) -> web.Response:
+        wanted = dict((await request.json())["alerts"])
+        if not {t for types in wanted.values() for t in types} <= set(NAMES):
+            raise ValueError
+        await self.alerts.choose({cam: sorted(set(wanted[cam])) for cam in self._cams(wanted) if wanted[cam]})
+        return await self.state(request)
+
+    async def snooze(self, request: web.Request) -> web.Response:
+        d = await request.json()
+        await self.alerts.snooze(self._cams(d["cameras"]), min(float(d["until"]) / 1000, time.time() + LONGEST_SNOOZE_S))
+        return await self.state(request)
+
+    async def try_ring(self, request: web.Request) -> web.Response:
+        other = self.others.by_id(str((await request.json())["camera"]))
+        if other is None or not other.bells:
+            return error(404, "no_bell", "Nobody can ring at this camera")
+        self.others.bell.ring(other, test=True)
+        return await self.state(request)
+
+    async def ring(self, request: web.Request) -> web.Response:
+        return web.json_response(self.others.bell.told(request.match_info["camera"], request.match_info["name"]), headers=NO_STORE)
 
     async def light(self, request: web.Request) -> web.Response:
         d = await request.json()

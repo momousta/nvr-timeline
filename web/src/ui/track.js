@@ -449,7 +449,7 @@ export class HcTrack extends LitElement {
     }
     shown.sort((a, b) => a.x - b.x);
     // Badges that would lie on each other become one, with the more telling icon.
-    const RANK = { visitor: 0, person: 1, car: 2, animal: 3 };
+    const RANK = { visitor: 0, person: 1, car: 2, animal: 3, motion: 4, live: 5 };
     for (const s of shown) {
       const last = hits[hits.length - 1];
       if (last && s.x - last.x < BADGE * 0.9) {

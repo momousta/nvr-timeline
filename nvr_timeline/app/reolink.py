@@ -28,6 +28,7 @@ NAME_RE = re.compile(r"^[01]-\d{1,2}-\d-\d{14}-\d{5}$")
 # Native names carry the UTC start: <stream>-<channel>-0-01YYMMDDhhmmss-00000, month counted from 0.
 NAME_TIME_RE = re.compile(r"^[01]-\d{1,2}-\d-01(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})-\d{5}$")
 STREAMS = ("sub", "main")
+USUAL = {"http": 80, "https": 443}
 LOGIN_RSP_CODES = {-6, -12}  # "please login first", "invalid token"
 MAX_SESSIONS = -5
 LOGIN_WAIT_S = 0.6  # a recorder refuses even a login it has just given now and then: it needs a moment
@@ -62,6 +63,10 @@ class NvrGoneError(NvrError):
     def __init__(self, message: str, closed: bool = False) -> None:
         super().__init__(message)
         self.closed = closed
+
+
+class NvrPortError(NvrError):
+    """It answers, but a port this app needs is off."""
 
 
 @dataclass(frozen=True)
@@ -101,7 +106,7 @@ def load_credentials(options: dict) -> Credentials:
     use_https = bool(options.get("https"))
     return Credentials(
         host=host,
-        port=int(options.get("port") or port or (443 if use_https else 80)),
+        port=int(options.get("port") or port or USUAL["https" if use_https else "http"]),
         use_https=use_https,
         username=username,
         password=password,
@@ -226,6 +231,10 @@ class NvrClient:
     def username(self) -> str:
         return (self._creds or self._credentials()).username
 
+    def forget(self) -> None:
+        """Another address or login from now on."""
+        self._token = self._creds = None
+
     async def start(self) -> None:
         connector = aiohttp.TCPConnector(force_close=True, limit=8, ssl=False)
         self._session = aiohttp.ClientSession(connector=connector)
@@ -268,8 +277,8 @@ class NvrClient:
         raise NvrError(f"{cmd}: failed")
 
     async def _login(self) -> str:
-        self._creds = self._credentials()
-        body = [{"cmd": "Login", "param": {"User": {"Version": "0", "userName": self._creds.username, "password": self._creds.password}}}]
+        self._creds = c = self._credentials()
+        body = [{"cmd": "Login", "param": {"User": {"Version": "0", "userName": c.username, "password": c.password}}}]
         reply = (await self._post("Login", body, None))[0]
         if reply.get("code") != 0:
             err = reply.get("error") or {}
@@ -279,12 +288,12 @@ class NvrClient:
         token = reply["value"]["Token"]
         self._token = str(token["name"])
         self._token_until = time.monotonic() + max(60, int(token.get("leaseTime", 3600)) - 120)
-        _LOGGER.info("Logged in to the NVR at %s", self._creds.host)
+        _LOGGER.info("Logged in to the NVR at %s", c.host)
         return self._token
 
     async def _token_value(self) -> str:
         async with self._login_lock:
-            if self._token and time.monotonic() < self._token_until:
+            if self._token and self._creds and time.monotonic() < self._token_until:  # (no creds: forgotten while it logged in)
                 return self._token
             return await self._login()
 

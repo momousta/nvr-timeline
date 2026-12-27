@@ -10,7 +10,7 @@ import logging
 import math
 from dataclasses import dataclass
 
-from reolink import NvrAuthError, NvrClient, NvrError
+from reolink import NvrAuthError, NvrClient, NvrError, NvrPortError
 
 _LOGGER = logging.getLogger("nvr_timeline.discover")
 
@@ -97,7 +97,7 @@ async def find(nvr: NvrClient, options: dict) -> tuple[dict, list[Camera]]:
         asked += [("GetEnc", {"channel": s["channel"]}, 0), ("GetRtspUrl", {"channel": s["channel"]}, 0), ("GetAiState", {"channel": s["channel"]}, 0)]
     ability, ports, *each = await nvr.many(asked)
     if isinstance(ports, dict) and (net := ports.get("NetPort") or {}).get("rtspEnable") == 0:
-        raise NvrError("its RTSP port is off, and live video comes through that. In the Reolink app: the recorder's settings, Network, Advanced, Port settings (or Server settings): turn RTSP on")
+        raise NvrPortError("its RTSP port is off, and live video comes through that. In the Reolink app: the recorder's settings, Network, Advanced, Port settings (or Server settings): turn RTSP on")
     port = int((net if isinstance(ports, dict) else {}).get("rtspPort") or 554)
     able = ((ability.get("Ability") or {}).get("abilityChn") or []) if isinstance(ability, dict) else []
     wish = wishes(options)

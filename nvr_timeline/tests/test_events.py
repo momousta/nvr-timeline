@@ -185,8 +185,11 @@ def test_a_recorder_that_doesn_t_know_the_question_has_no_events(tmp_path, monke
             e, _ = events(rig, tmp_path)
             with pytest.raises(BcError, match="cmd 272: status 400"):
                 await e.find(6, A, A + 60)
-            await asyncio.wait_for(e._run(), 5)
-            assert not e.works
+            run = asyncio.create_task(e._run())
+            async with asyncio.timeout(5):
+                while e.works:
+                    await asyncio.sleep(0.01)
+            run.cancel()
 
     asyncio.run(main())
 

@@ -1,6 +1,6 @@
 /** Pieces the grid and the camera view share: the line above the track, the filter buttons, the list of events. */
 import { html, nothing } from "lit";
-import { mdiCalendarBlank, mdiCctv, mdiPause, mdiPlay, mdiTune } from "@mdi/js";
+import { mdiCalendarBlank, mdiCctv, mdiPause, mdiPlay, mdiRecordRec, mdiTune } from "@mdi/js";
 
 import { around } from "../core/ha.js";
 import { eventThumb } from "../core/house.js";
@@ -8,6 +8,7 @@ import { TYPES, describe, hidden, passes } from "../core/kinds.js";
 import { offered } from "../core/more.js";
 import { addDays, clock, clockS, day, startOfDay } from "../util/time.js";
 import { icon } from "./icon.js";
+import { left, openMore } from "./setup.js";
 
 /** The filter buttons pressed: the same on every page while the app is open. */
 export const pressed = new Set();
@@ -69,6 +70,14 @@ export function chooser(host) {
   const kinds = ["person", "car", "animal"];
   const rang = [...host.house.events.values()].some((d) => Object.values(d.cams).some((list) => list.some((e) => describe(e.kind).type === "visitor")));
   if (rang || hidden.has("visitor")) kinds.push("visitor");
+  if (house.recorded.some((c) => c.other)) kinds.push("motion", "live");
+  const films = house.cameras.filter((c) => typeof house.kept[c.id]?.motion === "boolean");
+  const film = (id) => {
+    const k = house.kept[id];
+    k.motion = !k.motion;
+    host.requestUpdate();
+    host.hass.post("api/motion", { camera: id, on: k.motion }).catch(() => house.poll());
+  };
   const flip = (k) => {
     hidden.has(k) ? hidden.delete(k) : hidden.add(k);
     pressed.delete(k);
@@ -85,7 +94,11 @@ export function chooser(host) {
     <p class="hint">On the time track and in the list, for everybody who opens this page.</p>
     ${host._offered.length ? html`<h3>Cameras from Home Assistant</h3>
       ${host._offered.map(({ id, name }) => html`<button class="kind" role="switch" aria-checked=${house.others.includes(id)} style="--c:#fff" @click=${() => add(id)}>${icon(mdiCctv)}<span>${name}</span><i></i></button>`)}
-      <p class="hint">Live on this page too, a Ring doorbell for example. Their recordings stay where they are.</p>` : nothing}
+      <p class="hint">Live on this page too, a Ring doorbell for example. With Ring-MQTT it also has a past here.</p>` : nothing}
+    ${films.length ? html`<h3>Record motion</h3>
+      ${films.map(({ id, name }) => html`<button class="kind" role="switch" aria-checked=${house.kept[id].motion} style="--c:#fff" @click=${() => film(id)}>${icon(mdiRecordRec)}<span>${name}</span><i></i></button>`)}
+      <p class="hint">Rings, and what somebody watches here, are always recorded. A camera on a battery has to be charged more often with this on.</p>` : nothing}
+    ${left.list.length ? html`<button class="link" style="margin:12px 0 0" @click=${openMore}>More it can do</button>` : nothing}
   </hc-sheet>`;
 }
 

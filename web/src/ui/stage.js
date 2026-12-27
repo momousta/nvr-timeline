@@ -5,12 +5,14 @@
  *
  * Properties: hass, house, head (Playhead), camera, big, quality ("sub" Low | "main" High), sound, cover (fill the box),
  * turn (degrees the whole view is turned), asleep (something covers it: no live stream), exact (while the moment is moved,
- * the recording's own frame of it, where that is loaded).
+ * the recording's own frame of it, where that is loaded), still (a picture's address, shown instead of the time track's: what
+ * happened there has no video).
  * Events: hc-swipe { dir }, hc-tap, hc-skip { s }, hc-state (live or recording changed).
  */
 import { LitElement, css, html, nothing } from "lit";
 
 import { clamp } from "../core/ha.js";
+import { Film } from "../core/film.js";
 import { drawCut } from "../core/frames.js";
 import { last } from "../core/keep.js";
 import { describe } from "../core/kinds.js";
@@ -27,6 +29,7 @@ const LIVE_LINGER_MS = 8000; // back to live within this: the stream is still op
 const STALE_S = 90; // a picture this much older than the moment shown says its own time
 const LOST_MS = 12_000; // no live picture for this long: say so
 const GONE_MS = 4000; // the same when there was one before
+const SPARSE_S = 3600; // a camera without a recorder has a picture now and then: one that is at most this much older stands for a moment
 const BRIEF_MS = 60_000; // so long a camera that is `brief` (core/more.js) is live on the page with all of them
 
 export class HcStage extends LitElement {
@@ -42,6 +45,7 @@ export class HcStage extends LitElement {
     turn: { type: Number },
     asleep: { attribute: false },
     exact: { type: Boolean },
+    still: { type: String },
     _live: { state: true },
     _rec: { state: true },
     _note: { state: true },
@@ -58,6 +62,7 @@ export class HcStage extends LitElement {
     .media.zoomed { will-change: transform; }
     video { position: absolute; left: 50%; top: 50%; width: 100%; height: 100%; transform: translate(-50%, -50%); object-fit: contain; opacity: 0; pointer-events: none; }
     :host([cover]) video { object-fit: cover; }
+    img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #0b0c0e; }
     .r90 video { width: 100cqh; height: 100cqw; transform: translate(-50%, -50%) rotate(90deg); }
     .r180 video { transform: translate(-50%, -50%) rotate(180deg); }
     .r270 video { width: 100cqh; height: 100cqw; transform: translate(-50%, -50%) rotate(270deg); }
@@ -78,6 +83,7 @@ export class HcStage extends LitElement {
     this.quality = "sub";
     this.sound = false;
     this.turn = 0;
+    this.still = "";
     this._live = "idle";
     this._rec = "idle";
     this._note = "";
@@ -159,6 +165,23 @@ export class HcStage extends LitElement {
     this._rested = on;
   }
 
+  /** The live connection for this kind of camera, open or not. */
+  get line() {
+    const Kind = this.camera.other ? OtherLive : Live;
+    if (this.live && this.live.constructor !== Kind) {
+      this.live.close();
+      this.live = null;
+    }
+    return (this.live ||= new Kind(this.renderRoot.querySelector("video.live"), {
+      onState: (s) => {
+        this._live = s;
+        this._patience();
+        this.redraw();
+        this._tell();
+      },
+    }));
+  }
+
   /** Open or close the live stream for the moment on the playhead. */
   _sync() {
     if (!this.renderRoot) return;
@@ -169,25 +192,12 @@ export class HcStage extends LitElement {
         this._rest(true);
         this._sync();
       }, BRIEF_MS);
-      const v = this.renderRoot.querySelector("video.live");
-      if (!v) return;
-      const Kind = this.camera.other ? OtherLive : Live;
-      if (this.live && this.live.constructor !== Kind) {
-        this.live.close();
-        this.live = null;
-      }
-      this.live ||= new Kind(v, {
-        onState: (s) => {
-          this._live = s;
-          this._patience();
-          this.redraw();
-          this._tell();
-        },
-      });
+      if (!this.renderRoot.querySelector("video.live")) return;
       const c = this.camera;
       const high = this.quality === "main" && c.hd;
+      const { line } = this;
       this._volume();
-      this.live.open(high ? c.hd : c.live, { alt: high ? c.live : "", silent: !this.big });
+      line.open(high ? c.hd : c.live, { alt: high ? c.live : "", silent: !this.big });
     } else if (this.live && this.live.state !== "idle" && !this._linger) {
       this._linger = setTimeout(() => {
         this._linger = 0;
@@ -230,14 +240,17 @@ export class HcStage extends LitElement {
     this.redraw(this.head.moving);
   }
 
-  /** Play the recorder's recording from a moment (the big view, at rest). */
+  /** Play the recording from a moment (the big view, at rest): the recorder's, or a video the app has made. */
   play(ms, quality) {
-    const v = this.renderRoot.querySelector("video.rec");
-    this.rec ||= new Recording(v, () => {
+    const Kind = this.camera.other ? Film : Recording;
+    if (this.rec && this.rec.constructor !== Kind) this.rec.stop();
+    this._players ||= new Map();
+    if (!this._players.has(Kind)) this._players.set(Kind, new Kind(this.renderRoot.querySelector("video.rec"), () => {
       this._rec = this.rec.state;
       this.redraw();
       this._tell();
-    });
+    }, (cam, t) => this.house.videoAt(cam, t)));
+    this.rec = this._players.get(Kind);
     this._volume();
     this.rec.play(this.hass, this.camera, ms, quality);
   }
@@ -310,12 +323,14 @@ export class HcStage extends LitElement {
   _draw() {
     const c = this.renderRoot?.querySelector("canvas");
     if (!c?.width || !this.camera || !this.house?.live || !this.head) return;
-    if (this.camera.other) return this._drawLast(c);
-    const cam = this.camera.id;
+    const { id: cam, other, past } = this.camera;
+    if (other && (this.head.live || !past)) return this._drawLast(c);
     const { frames } = this.house;
     const t = this.head.now() / 1000;
     let p = null;
     let note = "";
+    let some = frames.has(cam, t); // is there a picture of this moment?
+    const older = (at) => `${day(at * 1000, this.hass?.locale) === day(t * 1000, this.hass?.locale) ? "" : `${day(at * 1000, this.hass?.locale)} `}${clock(at * 1000, this.hass?.locale)}`;
     if (this.head.live) {
       if (this.live?.state === "playing") {
         this._set("_note", "");
@@ -324,6 +339,10 @@ export class HcStage extends LitElement {
       const last = frames.latest(cam, t);
       if (last) p = frames.cell(cam, last.level, last.cell, 0) || frames.pick(cam, last.t, "h", 1);
       if (p && (this._lost || t - p.t > STALE_S)) note = clock(p.t * 1000, this.hass?.locale);
+    } else if (other) {
+      p = this._before(t);
+      some = p !== undefined;
+      if (p && !this.head.moving && t - p.t > STALE_S) note = older(p.t);
     } else {
       const prio = this.big ? 0 : 1;
       if (this.head.moving) p = frames.slide(cam, t, this.head.want(), this.head.speed, (this._slide ||= {}), prio);
@@ -336,7 +355,7 @@ export class HcStage extends LitElement {
           frames.ready(cam, t, this.big);
         }
       }
-      if (p && !this.head.moving && t - p.t > STALE_S) note = `${day(p.t * 1000, this.hass?.locale) === day(t * 1000, this.hass?.locale) ? "" : `${day(p.t * 1000, this.hass?.locale)} `}${clock(p.t * 1000, this.hass?.locale)}`;
+      if (p && !this.head.moving && t - p.t > STALE_S) note = older(p.t);
     }
     const ctx = c.getContext("2d", { alpha: false });
     if (p) {
@@ -347,18 +366,26 @@ export class HcStage extends LitElement {
       }
       ctx.imageSmoothingQuality = this.head.moving ? "low" : "high";
       drawCut(ctx, p, 0, 0, c.width, c.height, this.cover);
-    } else if (!frames.has(cam, t) || this._blankCam !== cam) {
+    } else if (!some || this._blankCam !== cam) {
       // Nothing was recorded then (or another camera's picture is still there): never leave an old picture up.
       ctx.fillStyle = "#0b0c0e";
       ctx.fillRect(0, 0, c.width, c.height);
-      this._blank = !this.head.live && !frames.has(cam, t);
+      this._blank = !this.head.live && !some;
     }
     this._blankCam = cam;
     this._set("_note", note);
     this._set("_none", this._blank && !this.head.moving ? this._why() : "");
   }
 
-  /** A camera that isn't the recorder's: its last live picture, until there is a new one. It has no past here. */
+  /** A camera without a recorder: its last picture before a moment (s); null while that is loading, undefined: there is none. */
+  _before(t) {
+    const { frames } = this.house;
+    const levels = this.head.moving ? [this.head.want() === "o" ? "o" : "h"] : frames.fine.filter((l) => l !== "o"); // (the overview's may be from 15 minutes later)
+    const at = frames.latest(this.camera.id, t, SPARSE_S, levels);
+    return at ? frames.cell(this.camera.id, at.level, at.cell, this.big ? 0 : 1) || null : undefined;
+  }
+
+  /** A camera that isn't the recorder's, now: its last picture, until it is live. One without a past here has no other one. */
   _drawLast(c) {
     const { live } = this.head;
     if (live && this.live?.state === "playing") {
@@ -366,12 +393,16 @@ export class HcStage extends LitElement {
       this._set("_none", "");
       return;
     }
-    const p = live && last(this.camera.id, () => this.redraw());
+    let p = live && last(this.camera.id, () => this.redraw());
+    if (p) p = { ...p, sx: 0, sy: 0, sw: p.image.width, sh: p.image.height };
+    if (live && this.camera.past) {
+      const kept = this._before(Date.now() / 1000);
+      if (kept && kept.t * 1000 > (p?.t || 0)) p = { ...kept, t: kept.t * 1000 };
+    }
     const ctx = c.getContext("2d", { alpha: false });
     ctx.fillStyle = "#0b0c0e";
     ctx.fillRect(0, 0, c.width, c.height);
-    const { width: sw, height: sh } = (p && p.image) || {};
-    if (sw) drawCut(ctx, { image: p.image, sx: 0, sy: 0, sw, sh }, 0, 0, c.width, c.height, this.cover);
+    if (p?.sw) drawCut(ctx, p, 0, 0, c.width, c.height, this.cover);
     const old = p && Date.now() - p.t > STALE_S * 1000;
     const on = old && day(p.t, this.hass?.locale);
     this._set("_note", old ? `${on === day(Date.now(), this.hass?.locale) ? "" : `${on} `}${clock(p.t, this.hass?.locale)}` : "");
@@ -380,7 +411,7 @@ export class HcStage extends LitElement {
 
   _why() {
     const since = this.house.live?.filling;
-    return since && this.head.now() / 1000 > since ? "Still being filled in from the recorder" : "No picture of this time";
+    return since && !this.camera.other && this.head.now() / 1000 > since ? "Still being filled in from the recorder" : "No picture of this time";
   }
 
   _set(key, v) {
@@ -393,8 +424,7 @@ export class HcStage extends LitElement {
   shot() {
     const video = this._rec !== "idle" && this.rec?.status ? this.renderRoot.querySelector("video.rec") : this.live?.state === "playing" && this.head.live ? this.renderRoot.querySelector("video.live") : null;
     if (!video) {
-      if (this.camera.other) return null;
-      const p = this.house.frames.pick(this.camera.id, this.head.now() / 1000);
+      const p = this.camera.other ? !this.head.live && this._before(this.head.now() / 1000) : this.house.frames.pick(this.camera.id, this.head.now() / 1000);
       if (!p) return null;
       const canvas = Object.assign(document.createElement("canvas"), { width: p.sw, height: p.sh });
       drawCut(canvas.getContext("2d"), p, 0, 0, p.sw, p.sh);
@@ -563,6 +593,7 @@ export class HcStage extends LitElement {
     return html`
       <div class="media r${c.rotate || 0} ${z.s > 1 ? "zoomed" : ""}" style=${z.s > 1 ? `transform:translate(${z.x}px,${z.y}px) scale(${z.s})` : ""}>
         <canvas></canvas>
+        ${this.still && !this.head?.live ? html`<img alt="" src=${this.still} />` : nothing}
         <video class="live ${live ? "show" : ""}" playsinline muted></video>
         ${this.big ? html`<video class="rec ${rec ? "show" : ""}" playsinline muted></video>` : nothing}
       </div>

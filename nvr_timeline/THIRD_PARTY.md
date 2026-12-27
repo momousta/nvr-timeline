@@ -6,7 +6,7 @@ from others, or were learned from them.
 | What | Where | License |
 |---|---|---|
 | [reostream](https://github.com/VoltTech21/reostream), Copyright (c) 2026 Riley Poe | Two-way audio (`app/talk.py`) follows its description of the protocol and its survey of cameras | AGPL-3.0 or later |
-| [reolink_aio](https://github.com/starkillerOG/reolink_aio), Copyright (c) 2023 starkillerOG | The recorder's own protocol (`app/baichuan.py`, `app/events.py`): framing, login, commands | MIT |
+| [reolink_aio](https://github.com/starkillerOG/reolink_aio), Copyright (c) 2023 starkillerOG | The recorder's own protocol (`app/baichuan.py`, `app/events.py`, `app/sees.py`, `app/ports.py`): framing, login, commands, what the cameras see, the ports | MIT |
 | [nodelink-js](https://github.com/apocaliss92/nodelink-js), Copyright (c) 2026 apocaliss92 | How the Reolink app plays recordings (`app/baichuan.py`, `app/replay.py`) | MIT |
 | [camera-gallery-card](https://github.com/TheScubaDiver/camera-gallery-card), Copyright (c) 2026 TheScubadiver | Parts of `web/src/core/nvr-api.ts` and `web/src/util/landscape.ts` | MIT |
 | [Home Assistant's frontend](https://github.com/home-assistant/frontend) | The steps of its player for a camera's live video (`web/src/core/live-other.js`) | Apache-2.0 |

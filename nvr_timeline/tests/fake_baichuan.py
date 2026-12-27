@@ -80,6 +80,10 @@ class Recording:
         return bytes(out)
 
 
+async def _nothing(_name: str) -> None:
+    pass
+
+
 class FakeBaichuan:
     def __init__(self, recordings: dict[str, Recording], username: str = "admin", password: str = "pw", utc_offset: int = -5 * 3600, chunk: int = 4096) -> None:
         self.recordings = recordings
@@ -121,11 +125,24 @@ class FakeBaichuan:
         self.finds: list[tuple[int, datetime, datetime]] = []  # what was asked for: channel, from, to (local)
         self.found: dict[int, list[tuple]] = {}  # open searches: handle -> what is left
         self.knows_find = True
+        self.listening: dict[asyncio.StreamWriter, int] = {}  # who asked to be told what the cameras see (sees.py)
+        self.now: dict[int, str] = {}
+        self.ports: dict[str, tuple[int, bool]] | None = None  # "rtsp": (554, is it on?); None: it doesn't tell
+        self.may_ports = True  # this user may switch them on
+        self.on_port = _nothing  # one was switched on
         self.server: asyncio.base_events.Server | None = None
 
     async def start(self) -> int:
         self.server = await asyncio.start_server(self._handle, "127.0.0.1", 0)
         return self.server.sockets[0].getsockname()[1]
+
+    async def tell(self, now: dict[int, str]) -> None:
+        """What each camera sees now: {channel: "people,vehicle"}. As the NVR says it, for all of them, whenever something changes."""
+        events = "".join(f"<AlarmEvent version=\"1.1\">\n<channelId>{c}</channelId>\n<status>{'MD' if w else 'none'}</status>\n<AItype>{w or 'none'}</AItype>\n<timeStamp>0</timeStamp>\n</AlarmEvent>\n" for c, w in now.items())
+        xml = f'<?xml version="1.0" encoding="UTF-8" ?>\n<body>\n<AlarmEventList version="1.1">\n{events}</AlarmEventList>\n</body>\n'
+        for writer, mess_id in self.listening.items():
+            self._reply(writer, B.EVENT, mess_id, 200, B.aes(self.key, xml.encode(), True))
+            await writer.drain()
 
     async def close(self) -> None:
         if self.server:
@@ -223,6 +240,22 @@ class FakeBaichuan:
                 elif cmd == 11:  # talk close
                     self.talk_closes.append(ch)
                     self._reply(writer, cmd, mess_id, 200)
+                elif cmd == 37 and self.ports is not None:  # its ports
+                    rows = "".join(f'<{n.capitalize()}Port version="1.1">\n<{n}Port>{p}</{n}Port>\n<enable>{int(on)}</enable>\n</{n.capitalize()}Port>\n' for n, (p, on) in self.ports.items())
+                    self._reply(writer, cmd, mess_id, 200, B.aes(self.key, f'<?xml version="1.0" encoding="UTF-8" ?>\n<body>\n{rows}</body>'.encode(), True))
+                elif cmd == 36:  # one of them on
+                    name = re.search(r"<(\w+)Port version.*<enable>1<", B.aes(self.key, body[offset:], False).decode(), re.S)[1].lower()
+                    self._reply(writer, cmd, mess_id, 200 if self.may_ports else 400)
+                    if self.may_ports:
+                        self.ports[name] = (self.ports[name][0], True)
+                        await self.on_port(name)
+                elif cmd in (36, 37):
+                    self._reply(writer, cmd, mess_id, 400)
+                elif cmd == B.CMD_EVENTS:
+                    self._reply(writer, cmd, mess_id, 200)
+                    self.listening[writer] = mess_id
+                    if self.now:
+                        await self.tell(self.now)  # what there is already, at once
                 else:
                     if cmd == B.CMD_LOGOUT:
                         await asyncio.sleep(self.logout_s)
@@ -231,6 +264,7 @@ class FakeBaichuan:
         except (asyncio.IncompleteReadError, ConnectionError):
             pass
         finally:
+            self.listening.pop(writer, None)
             for task in streaming.values():
                 task.cancel()
             writer.close()

@@ -20,6 +20,7 @@ import struct
 import time
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Callable
 
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms
 
@@ -34,6 +35,7 @@ MAGIC = bytes.fromhex("f0debc0a")
 XML_KEY = (0x1F, 0x2D, 0x3C, 0x4B, 0x5A, 0x69, 0x78, 0xFF)
 AES_IV = b"0123456789abcdef"
 HOST_CH = 250
+EVENT_CH = 251
 CLS_LEGACY = b"\x14\x65"  # 20-byte header, used for the nonce request
 CLS_MODERN = b"\x14\x64"  # 24-byte header with a payload offset
 CLS_20 = b"\x14\x66"  # 20-byte modern header (no payload offset)
@@ -42,6 +44,9 @@ CMD_LOGIN = 1
 CMD_LOGOUT = 2
 CMD_REPLAY = 5
 CMD_REPLAY_STOP = 7
+CMD_EVENTS = 31  # from then on it tells what its cameras see, as messages of its own (EVENT)
+EVENT = 33
+CMD_LINK = 93
 CMD_SEEK = 123
 END_STATUSES = (300, 331)
 
@@ -190,6 +195,7 @@ class BcClient:
         self._key: bytes | None = None
         self._hashes: tuple[str, str] | None = None
         self.closed = asyncio.Event()
+        self.on_event: Callable[[str], None] | None = None  # the recorder's own messages after CMD_EVENTS: what its cameras see now
 
     # ── connection ──
     async def connect(self) -> None:
@@ -211,6 +217,9 @@ class BcClient:
                 fut = self._pending.pop(key, None)
                 if fut is not None and not fut.done():
                     fut.set_result(msg)
+                    continue
+                if msg.cmd == EVENT and self.on_event:
+                    self.on_event(self.text(msg))
                     continue
                 queue = self._streams.get(key)
                 if queue is not None:

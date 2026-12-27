@@ -1,7 +1,7 @@
 /**
  * One camera, over the page with all of them.
  *
- *   nvrTimeline.open("ch0", { t, event, live })
+ *   nvrTimeline.open("ch0", { t, event, live, answer, test, ask })
  *   nvrTimeline.close()
  *
  * Back (the phone's button or gesture) closes it.
@@ -19,9 +19,10 @@ let head = null;
 export const playhead = () => (head ||= new Playhead());
 
 const KEPT = "hc-open";
+const BACK_MS = 300;
 
 export class HcOverlay extends LitElement {
-  static properties = { camera: { state: true }, hass: { state: true }, event: { state: true } };
+  static properties = { camera: { state: true }, hass: { state: true }, event: { state: true }, answer: { state: true }, test: { state: true } };
 
   static styles = css`
     :host { position: fixed; inset: 0; z-index: 2147480000; background: #0f1114; display: block; }
@@ -73,8 +74,14 @@ export class HcOverlay extends LitElement {
   }
 
   close() {
-    if (history.state?.homeCameras) history.back(); // and popstate closes it
-    else this.remove();
+    if (!history.state?.homeCameras) return this.remove();
+    history.back(); // and popstate closes it
+    setTimeout(() => {
+      if (!this.isConnected) return;
+      // A message on the phone led here while this was open: Home Assistant's page had an entry of its own over this one.
+      history.replaceState({ ...history.state, homeCameras: undefined }, "");
+      this.remove();
+    }, BACK_MS);
   }
 
   _key(e) {
@@ -92,7 +99,7 @@ export class HcOverlay extends LitElement {
   render() {
     if (!this.hass) return nothing;
     return html`<div class="wrap" role="dialog" aria-modal="true" aria-label="Camera" @click=${{ handleEvent: (e) => this._calm(e), capture: true }}>
-      <hc-camera .hass=${this.hass} .house=${house()} .head=${playhead()} .camera=${this.camera} .first=${this.event || null}
+      <hc-camera .hass=${this.hass} .house=${house()} .head=${playhead()} .camera=${this.camera} .first=${this.event || null} .answer=${!!this.answer} .test=${!!this.test}
         @hc-close=${() => this.close()} @hc-camera=${(e) => { this.camera = e.detail.id; this.event = null; }}></hc-camera>
     </div>`;
   }
@@ -114,8 +121,9 @@ let opening = 0;
 /** A camera view opened or closed over the page: what lies under it can sleep. */
 export const covered = new Signal();
 
-/** Open a camera over the page. `t`: ms, `live`: now, or neither for the moment the page is at. */
-export async function open(id, { t, event, live = false } = {}) {
+/** Open a camera over the page. `t`: ms, `live`: now, or neither for the moment the page is at. `answer`: somebody rang there (`test`: only as a try). `ask`: "siren", to
+ * begin with that question. */
+export async function open(id, { t, event, live = false, answer = false, test = false, ask = "" } = {}) {
   const h = house();
   const leave = h.use();
   opening++;
@@ -124,12 +132,14 @@ export async function open(id, { t, event, live = false } = {}) {
     const cam = h.byId.get(id);
     if (!cam) throw new Error(`No camera called ${id}`);
     const head = playhead();
-    if (live) head.goLive();
+    if (live || answer) head.goLive();
     else if (event) head.go(event.t);
     else if (t) head.go(t);
     const el = current || document.createElement("hc-overlay");
     el.camera = cam.id;
     el.event = event || null;
+    el.answer = answer;
+    el.test = test;
     if (!current) {
       current = el;
       document.body.appendChild(el);
@@ -138,7 +148,9 @@ export async function open(id, { t, event, live = false } = {}) {
       const view = el.renderRoot.querySelector("hc-camera");
       view?.uncover();
       if (event) view?.openEvent(event);
+      if (answer) el.updateComplete.then(() => view?.pickUp()); // (it knows its camera then)
     }
+    if (ask) el.updateComplete.then(() => (el.renderRoot.querySelector("hc-camera")._ask = cam[ask] ? ask : ""));
     return el;
   } finally {
     opening--;

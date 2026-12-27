@@ -1,5 +1,5 @@
 name: NVR Timeline
-version: "0.6.0"
+version: "0.7.0"
 slug: nvr_timeline
 url: https://github.com/momousta/nvr-timeline
 stage: experimental
@@ -11,25 +11,34 @@ startup: application
 boot: auto
 init: false
 timeout: 20
-# Its page opens in Home Assistant only, for whoever is logged in there. No port, no access to Home Assistant or its files:
-# apparmor.txt names what it may open.
+# Its page opens in Home Assistant only, for whoever is logged in there. No port, and of Home Assistant's
+# files only one folder of its own: apparmor.txt names what it may open.
 ingress: true
 ingress_port: 8099
 panel_icon: mdi:cctv
 panel_title: Cameras
 panel_admin: false
+# To listen to the cameras chosen on the page (who rings, what moves, their pictures), and to call the phones chosen there; at the first
+# start, for the recorder's address and to let only an administrator type its login (app/home.py).
+homeassistant_api: true
+# A message's picture has to be where a phone can fetch it: this app has one folder there, media/nvr_timeline (apparmor.txt), and
+# deletes each after a day.
+map:
+  - type: media
+    read_only: false
 watchdog: http://[HOST]:8099/api/health
-# The pictures are only a quick way through the recorder's own recordings: never in a backup.
+# The pictures, and the videos of cameras without a recorder, would make every backup gigabytes larger.
 backup_exclude:
   - "timeline/*"
-# Empty (null) means: Home Assistant asks for it before the first start. `cameras` has to be here: a list that is in the
-# schema only counts as missing, and then nobody can save the form.
+# The page asks for the recorder at the first start, and it is kept here (app/first.py). `cameras` has to be here: a list that is in
+# the schema only counts as missing, and then nobody can save the form.
 options:
-  address: null
+  address: ""
   username: admin
-  password: null
+  password: ""
   keep_days: 30
   past_days: 7
+  videos_gb: 5
   cameras: []
   log_level: info
 schema:
@@ -38,6 +47,7 @@ schema:
   password: password
   keep_days: int(0,90)
   past_days: int(0,30)
+  videos_gb: int(1,500)
   https: bool?
   port: port?
   media_port: port?

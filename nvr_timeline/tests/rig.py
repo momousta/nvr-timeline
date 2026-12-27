@@ -11,6 +11,7 @@ import os
 import struct
 import sys
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -19,14 +20,22 @@ sys.path.insert(0, os.path.join(HERE, "..", "app"))
 sys.path.insert(0, HERE)
 
 import cut as C  # noqa: E402
+from alerts import Alerts  # noqa: E402
 import fake_baichuan as fb  # noqa: E402
 import fakes  # noqa: E402
 from discover import Camera  # noqa: E402
+from events import Events  # noqa: E402
 from exports import Exports  # noqa: E402
+from first import FirstStart  # noqa: E402
+from home import Home  # noqa: E402
+from others import Others  # noqa: E402
 from play import Players  # noqa: E402
 from reolink import NvrClient, load_credentials  # noqa: E402
 from replay import ReplayJob  # noqa: E402
 from server import Server  # noqa: E402
+from settings import Settings  # noqa: E402
+from shots import Shots  # noqa: E402
+from timeline import Timeline  # noqa: E402
 
 A_START = datetime(2026, 10, 19, 15, 0, 1)  # UTC; 10:00:01 at the recorder (UTC-5)
 B_START = A_START + timedelta(seconds=120)
@@ -67,7 +76,13 @@ class Rig:
         self.players = Players(self.nvr, lambda rec: ReplayJob(rec, self.credentials, self.credentials().bc_port, self.nvr.cached_offset()))
         self.exports = Exports(os.path.join(self.folder, "exports"))
         self.cutter = C.Cutter(self.nvr, lambda: self.credentials(), self.exports, {}, lambda n: C.player_clock(self.players, n))
-        self.server = Server("test", "", self.nvr, None, None, None, self.exports, None, None, self.players, self.cutter)
+        kept = Path(self.folder) / "timeline"
+        timeline, events = Timeline(kept, 30, 0, None, str), Events(kept, 30, 0, self.nvr, lambda: self.credentials(), None)
+        home, settings = Home(), Settings(Path(self.folder) / "settings.json")
+        shots = Shots(Path(self.folder) / "media")
+        others = Others(home, settings, timeline, events, shots, 10**9)
+        alerts = Alerts(home, settings, lambda: self.credentials(), shots, str)
+        self.server = Server("test", "", self.nvr, None, None, None, self.exports, timeline, events, self.players, self.cutter, others, alerts, FirstStart(home, opts, self.nvr))
         self.server.cameras = [Camera(f"ch{c}", c, f"Camera {c}", True, (896, 512), (3840, 2160), "", "") for c in (6, 7)]
         self.client = TestClient(TestServer(self.server.app()))
         await self.client.start_server()

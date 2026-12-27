@@ -70,7 +70,7 @@ export class OtherLive extends Live {
   }
 
   close(idle = true) {
-    this._mic = null;
+    if (idle) this._mic = null; // (not when it only opens anew: Answer has the microphone first)
     super.close(idle);
   }
 

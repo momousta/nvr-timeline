@@ -13,6 +13,7 @@ import { wsUrl } from "./ha.js";
 
 export const RATE = 16000;
 const READY_MS = 13_000;
+const WAKE_MS = 22_000; // a camera of Home Assistant's may have to wake up first
 const ERROR_MS = 7000;
 const VOICE = 0.012; // microphone level that counts as speaking
 const ECHO_MS = 1400; // the camera's sound comes back this much later
@@ -70,7 +71,7 @@ export class Talk {
     const run = ++this._run;
     const alive = () => run === this._run;
     this._set("connecting");
-    this._timer = setTimeout(() => alive() && this._fail(`${camera.name} didn't answer.`), READY_MS);
+    this._timer = setTimeout(() => alive() && this._fail(`${camera.name} didn't answer.`), line ? WAKE_MS : READY_MS);
     try {
       if (!navigator.mediaDevices?.getUserMedia) throw { name: "insecure" };
       this._context(); // made inside the tap: a phone may not let it run otherwise

@@ -14,6 +14,8 @@ import { describeOther } from "./more.js";
 const BASE = "timeline/";
 const LIVE_MS = 10_000;
 const DAY = 86400;
+const VIDEO_MS = 700e3; // no video of a camera without a recorder is longer
+const EARLY_MS = 1500; // just before it begins it is meant too
 
 export class House {
   constructor({ base = BASE, fetchFn } = {}) {
@@ -26,10 +28,17 @@ export class House {
     this.events = new Map(); // UTC day -> { rev, cams: camera -> [event] }
     this.live = null;
     this.problem = "";
+    this.setup = null; // the first start: { may, address, username, found }, while the app has no recorder it can use
     this.can = { track: true, play: true, events: true }; // what this add-on offers: pictures, recordings, what happened
     this.others = []; // the cameras of Home Assistant's chosen to be here too (more.js): their entities
+    this.kept = {}; // what the app keeps of them: entity -> { cells, motion: does a movement make a video? (null: it can't) }
+    this.bells = []; // those of them where somebody can ring
+    this.moves = []; // those of them that tell when something moves
+    this.phones = []; // { id, name, on }: the phones that can be told
+    this.alerts = {}; // camera -> what of it they are told: types (kinds.js)
+    this.snoozed = {}; // camera -> until when they aren't (ms)
     this._ours = []; // the recorder's
-    this.recorded = []; // those of them that show: the ones with a past
+    this.recorded = []; // the ones that show and have a past here
     this._days = new Map(); // UTC day -> rev of the coverage loaded
     this._users = 0;
     this._wantDays = new Set();
@@ -95,29 +104,36 @@ export class House {
 
   async _loadCameras() {
     const d = await this._json(`cameras.json?_=${Date.now()}`);
+    this.setup = d.setup || null;
     if (!d.cameras.length) throw Object.assign(new Error(d.problem), { told: d.problem });
     this._rev = d.rev;
     this.can = d.can;
     hidden.clear();
     for (const type of d.hidden || []) hidden.add(type);
     this.others = d.others || [];
+    this.kept = d.kept || {};
+    this.bells = d.bells || [];
+    this.moves = d.moves || [];
+    this.phones = d.phones || [];
+    this.alerts = d.alerts || {};
+    this.snoozed = d.snoozed || {};
     forgetBut(this.others);
-    this._ours = d.cameras;
+    this._ours = d.cameras.map((c) => ({ ...c, past: true }));
     this._all = "";
     await this._join();
-    this.frames.setCameras(d.cameras, d.levels, d.fine);
+    this.frames.setCameras([...d.cameras, ...Object.entries(this.kept).map(([id, { cells }]) => ({ id, cells }))], d.levels, d.fine);
   }
 
   /** The recorder's cameras, then Home Assistant's that were chosen. -> has anything about them changed? */
   async _join() {
     const hass = around();
-    const others = (await Promise.all(this.others.map((id) => describeOther(hass, id)))).filter(Boolean);
+    const others = (await Promise.all(this.others.map((id) => describeOther(hass, id, this.kept[id])))).filter(Boolean);
     const all = [...this._ours, ...others];
     const now = JSON.stringify(all);
     if (now === this._all) return false;
     this._all = now;
     this.cameras = all.filter((c) => !c.hidden); // the grid's, and the swipes'
-    this.recorded = this.cameras.filter((c) => !c.other);
+    this.recorded = this.cameras.filter((c) => c.past);
     this.byId = new Map(all.map((c) => [c.id, c]));
     host.borrow(others.flatMap((c) => [c.light, c.siren, ...Object.values(c.detect)]).filter(Boolean));
     return true;
@@ -165,14 +181,30 @@ export class House {
     }
     return out;
   }
+
+  /** The event whose own video shows a moment (ms) of a camera without a recorder, or null. */
+  videoAt(cam, ms) {
+    const near = this.eventsBetween(cam, ms - VIDEO_MS, ms + EARLY_MS).filter((e) => e.video && ms > Math.min(e.t, e.video.from) - EARLY_MS && ms < e.video.to);
+    return near.sort((a, b) => Math.abs(a.t - ms) - Math.abs(b.t - ms))[0] || null;
+  }
 }
 
-/** camera -> [[start (s), kind, seconds]] as events: { cam, t (ms), kind, s, id }. */
+/**
+ * camera -> [[start (s), kind, seconds]] as events: { cam, t (ms), kind, s, id }. One of a camera without a recorder has a
+ * fourth: how much later than the start its video begins. Then `video`: { from, to } (ms), or null when there is none.
+ */
 function parseEvents(byCam) {
   const out = {};
-  for (const [cam, list] of Object.entries(byCam)) out[cam] = list.map(([t, kind, s]) => ({ cam, t: t * 1000, kind, s, id: `${cam}/${kind}_${t}` }));
+  for (const [cam, list] of Object.entries(byCam)) out[cam] = list.map(([t, kind, s, begins]) => {
+    const e = { cam, t: t * 1000, kind, s, id: `${cam}/${kind}_${t}` };
+    if (begins === undefined) return e;
+    return { ...e, s: s && Math.max(1, begins + s), video: s ? { from: e.t + begins * 1000, to: e.t + (begins + s) * 1000 } : null };
+  });
   return out;
 }
+
+/** Its video. */
+export const eventVideo = (e) => `${BASE}v/${e.id}.mp4`;
 
 /** Its small picture. */
 export const eventThumb = (e) => `${BASE}t/${e.id}.jpg`;

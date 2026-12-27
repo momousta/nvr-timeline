@@ -8,10 +8,12 @@ import { mdiAlarmLight, mdiFlashlight, mdiHistory, mdiLightbulbGroup } from "@md
 import { house } from "../core/house.js";
 import { silence, sirenOn, soundSiren } from "../core/siren.js";
 import { clock, day } from "../util/time.js";
+import { bell } from "./alerts.js";
 import { arrange } from "./arrange.js";
 import { icon } from "./icon.js";
 import { covered, isOpen, kept, open, playhead } from "./overlay.js";
 import { chips, chooser, eventList, openCalendar, pressed, whenLine, writeMoment } from "./parts.js";
+import { left } from "./setup.js";
 import { look } from "./style.js";
 import "./sheet.js";
 import "./stage.js";
@@ -44,6 +46,15 @@ export class HomeCameras extends LitElement {
     .problem { padding: 30px 14px; text-align: center; color: var(--dim); }
     .filling { display: flex; align-items: center; gap: 8px; margin: 0 4px 10px; color: var(--dim); font-size: 13px; line-height: 1.35; }
     .filling svg { flex: none; width: 18px; height: 18px; }
+    .todo { display: flex; align-items: center; margin: 0 0 12px; border-radius: 14px; background: var(--card); }
+    .todo button { display: flex; align-items: center; min-height: 54px; }
+    .todo button:first-child { flex: 1; min-width: 0; gap: 12px; padding: 7px 0 7px 14px; text-align: left; }
+    .todo .x { flex: none; width: 46px; justify-content: center; color: var(--dim); }
+    .todo svg { flex: none; width: 22px; height: 22px; }
+    .todo button:first-child svg { color: var(--accent); }
+    .todo span { min-width: 0; }
+    .todo b { display: block; font-size: 14px; font-weight: 600; }
+    .todo small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--dim); }
     .stale { padding: 6px 10px; margin-bottom: 6px; border-radius: 10px; background: #4a3a12; color: #ffe6a6; font-size: 13px; }
     @container page (min-width: 900px) {
       .page { padding: 12px 16px 0; }
@@ -69,7 +80,11 @@ export class HomeCameras extends LitElement {
     this._leave = this.house.use();
     this._subs = [
       this.head.changed.on((h) => this._moved(h)),
-      this.house.changed.on((what) => what !== "picture" && this.requestUpdate()),
+      this.house.changed.on((what) => {
+        if (what !== "picture") this.requestUpdate();
+        if (what === "live" && !left.around) left.ask();
+      }),
+      left.changed.on(() => this.requestUpdate()),
       covered.on(() => {
         this._opening = false;
         this.requestUpdate();
@@ -203,7 +218,7 @@ export class HomeCameras extends LitElement {
 
   render() {
     const { house: h, hass } = this;
-    if (!hass || !h.cameras.length) return html`<div class="page"><div class="problem">${h.problem}</div></div>`;
+    if (!hass || !h.cameras.length) return html`<div class="page">${h.setup ? html`<hc-setup .setup=${h.setup} .problem=${h.problem}></hc-setup>` : html`<div class="problem">${h.problem}</div>`}</div>`;
     const lights = h.cameras.map((c) => c.light).filter(Boolean);
     const lit = lights.some((id) => hass.states[id]?.state === "on");
     const sirens = h.cameras.filter((c) => c.siren).length;
@@ -211,7 +226,8 @@ export class HomeCameras extends LitElement {
     const right = this._playing
       ? html`<button class="pill" @click=${() => (this._speed = SPEEDS[(SPEEDS.indexOf(this._speed) + 1) % SPEEDS.length])} aria-label="Speed">${this._speed / 60} min/s</button>`
       : html`${lights.length ? html`<button class="round ${lit ? "lit" : ""}" @click=${this._allLights} title="All lights" aria-label=${lit ? "Turn every camera light off" : "Turn every camera light on"}>${icon(mdiLightbulbGroup)}</button>` : nothing}
-          ${sirens ? html`<button class="round ${this._sounding() ? "red" : ""}" @click=${this._sirens} title=${this._sounding() ? "Stop" : "All sirens"} aria-label=${this._sounding() ? "Stop every siren" : "All sirens (asks first)"}>${icon(mdiAlarmLight)}</button>` : nothing}`;
+          ${sirens ? html`<button class="round ${this._sounding() ? "red" : ""}" @click=${this._sirens} title=${this._sounding() ? "Stop" : "All sirens"} aria-label=${this._sounding() ? "Stop every siren" : "All sirens (asks first)"}>${icon(mdiAlarmLight)}</button>` : nothing}
+          ${bell(h, hass, { cls: "round" })}`;
     const at = this._places();
     const box = ([x, y, w, tall]) => `left:${x.toFixed(2)}px;top:${y.toFixed(2)}px;width:${w.toFixed(2)}px;height:${tall.toFixed(2)}px`;
     return html`<div class="page">
@@ -228,6 +244,7 @@ export class HomeCameras extends LitElement {
       </div>
       ${h.can.track ? html`<div class="below">
         ${this._filling()}
+        ${left.row()}
         ${chips(this, h.recorded)}
         ${h.can.events ? eventList(this, h.recorded, { limit: this._limit, names: true }) : nothing}
         ${this._more ? html`<button class="pill" style="margin:14px auto 0;display:flex" @click=${() => (this._limit += PAGE * 2)}>Show more</button>` : nothing}

@@ -31,6 +31,7 @@ class Timeline:
         self.taps: dict[str, Tap] = {}
         self._revs: dict[int, str] = {}
         self._cameras: dict[str, Camera] = {}
+        self._more: dict[str, tuple[int, int]] = {}  # cameras whose pictures come from elsewhere (keeper.py)
         self._tasks: list[asyncio.Task] = []
 
     async def start(self) -> None:
@@ -56,7 +57,7 @@ class Timeline:
         if not self.on:
             return
         self._cameras = {c.id: c for c in cameras}
-        self.store.set_cameras({c.id: c.cell for c in cameras})
+        self.also(self._more)
         self.past.cams = cameras
         for cid, tap in list(self.taps.items()):
             new = self._cameras.get(cid)
@@ -68,6 +69,10 @@ class Timeline:
                 self.taps[c.id] = Tap(c, self._url(c.id), self.store)
                 self.taps[c.id].start()
                 await asyncio.sleep(0.5)  # one new connection to the recorder at a time
+
+    def also(self, cells: dict[str, tuple[int, int]]) -> None:
+        self._more = cells
+        self.store.set_cameras({**{c.id: c.cell for c in self._cameras.values()}, **cells})
 
     async def _run(self) -> None:
         next_look = 0.0
@@ -89,6 +94,13 @@ class Timeline:
             await asyncio.sleep(TICK_S)
 
     # ── for the page ──
+    def day(self, day: int) -> dict:
+        """Which pictures there are of a UTC day. Of a camera without a recorder only while it is on the page."""
+        return {cam: levels for cam, levels in self.store.coverage.day(day).items() if self.shows(cam)}
+
+    def shows(self, cam: str) -> bool:
+        return "." not in cam or cam in self._more
+
     def _tell(self, days: set[int]) -> None:
         for day in days:
             left = self.store.coverage.day(day)
@@ -100,14 +112,14 @@ class Timeline:
     def levels(self) -> dict:
         return {k: {"step": lv.step, "cells": lv.cells} for k, lv in LEVELS.items()} if self.on else {}
 
-    def cells(self, c: Camera) -> dict:
-        return {k: list(geometry(c.cell, lv)) for k, lv in LEVELS.items()}
+    def cells(self, cell: tuple[int, int]) -> dict:
+        return {k: list(geometry(cell, lv)) for k, lv in LEVELS.items()}
 
     def live(self, now: float) -> dict:
         """Today's pictures, which other days have changed, since when the past is still being filled in (0: it is complete), and
         while that is the first time, how far back it is."""
         today = int(now // DAY)
-        return {"day": today, "coverage": self.store.coverage.day(today), "i": {str(d): r for d, r in sorted(self._revs.items())},
+        return {"day": today, "coverage": self.day(today), "i": {str(d): r for d, r in sorted(self._revs.items())},
                 "filling": round(now - self.past.days * DAY) if self.past.working else 0,
                 "first": max(1, round(self.past.back_to)) if self.past.working and self.past.first else 0}  # fmt: skip
 

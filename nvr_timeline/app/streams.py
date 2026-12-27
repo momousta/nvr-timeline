@@ -73,8 +73,11 @@ class Streams:
     async def _run(self) -> None:
         while True:
             self._process = await asyncio.create_subprocess_exec(
-                BINARY, "-config", CONFIG, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
-            )
+                BINARY, "-config", CONFIG, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+                # Nothing of ours: it puts ${NAME} of its surroundings into its settings, where the recorder's own words stand,
+                # and among ours is the key to Home Assistant.
+                env={"PATH": os.environ.get("PATH", os.defpath)},
+            )  # fmt: skip
             async for line in self._process.stdout:  # its messages name the recorder's address, login included
                 _LOGGER.log(logging.DEBUG if b" WRN " in line else logging.INFO, "go2rtc: %s", LOGIN.sub("//***@", line.decode("utf-8", "replace").rstrip()))
             code = await self._process.wait()

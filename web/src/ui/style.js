@@ -51,6 +51,12 @@ export const look = css`
   .kind[aria-checked="true"] i::after { transform: translateX(18px); }
   .hint { margin: 10px 0 2px; font-size: 13px; color: var(--dim); }
   hc-sheet h3 { margin: 22px 0 4px; font-size: 15px; font-weight: 600; }
+  .zz { color: #ffbf5c !important; }
+  .rec { flex: none; display: inline-flex; align-items: center; gap: 5px; margin: 0 8px; font-weight: 600; font-size: 13px; letter-spacing: 0.3px; white-space: nowrap; }
+  .rec i { width: 9px; height: 9px; border-radius: 50%; background: var(--live); animation: rec 1.6s ease-in-out infinite; }
+  .rec b { font-weight: 500; font-variant-numeric: tabular-nums; letter-spacing: 0; opacity: 0.85; }
+  @keyframes rec { 50% { opacity: 0.25; } }
+  .link { color: var(--accent); font: inherit; font-weight: 600; padding: 6px 4px; margin: -6px 0; }
 
   /* What happened. */
   .events { display: grid; grid-template-columns: repeat(auto-fill, minmax(158px, 1fr)); gap: 8px; }

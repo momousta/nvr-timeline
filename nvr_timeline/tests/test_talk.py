@@ -182,7 +182,7 @@ def test_a_stuck_nvr_is_asked_again_and_then_explained(tmp_path, monkeypatch):
 
 def test_the_websocket_talks_through_ingress(tmp_path):
     async def body(fake, manager):
-        server = Server("test", "", None, None, None, manager, None, None, None, None, None)
+        server = Server("test", "", None, None, None, manager, None, None, None, None, None, None, None, None)
         server.cameras = [Camera("ch1", 1, "Gate", True, (640, 360), (2560, 1440), "", "", talk=True)]
         client = TestClient(TestServer(server.app()))
         await client.start_server()

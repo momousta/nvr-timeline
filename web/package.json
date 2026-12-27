@@ -6,7 +6,7 @@
   "description": "The page of the NVR Timeline add-on. Built into nvr_timeline/app/static/.",
   "scripts": {
     "build": "node build.mjs",
-    "test": "node --test --experimental-strip-types test/"
+    "test": "node --test --experimental-strip-types \"test/*.test.js\""
   },
   "devDependencies": {
     "@mdi/js": "7.4.47",

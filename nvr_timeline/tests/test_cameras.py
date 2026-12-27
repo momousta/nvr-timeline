@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import sys
@@ -113,7 +114,9 @@ def test_an_answer_nobody_has_seen_yet_is_said_and_does_not_end_the_search(monke
             opts = fakes.options(srv.host, srv.port)
             nvr = NvrClient(lambda: load_credentials(opts))
             await nvr.start()
-            page = SimpleNamespace(exports=SimpleNamespace(prune=lambda: None), cameras=[], cutter=SimpleNamespace(rotations={}), problem="Looking", recorder={})
+            alerts = SimpleNamespace(use=nothing, shots=SimpleNamespace(tidy=nothing))
+            first = SimpleNamespace(again=asyncio.Event())
+            page = SimpleNamespace(exports=SimpleNamespace(prune=lambda: None), alerts=alerts, first=first, cameras=[], cutter=SimpleNamespace(rotations={}), problem="Looking", recorder={})
             part = SimpleNamespace(use=nothing, cameras=[])
             task = asyncio.create_task(main_module.look(page, nvr, part, part, part, SimpleNamespace(use=lambda _c: None), opts))
 
@@ -164,23 +167,19 @@ def test_an_open_page_does_not_hold_up_the_end(tmp_path):
 def test_home_assistants_own_cameras_are_kept_by_name(tmp_path):
     async def main():
         async with Rig(tmp_path) as rig:
-            file = tmp_path / "timeline" / "others.json"
-            rig.server.keep_others(file)
             rig.server.controls = SimpleNamespace(state=lambda: asyncio.sleep(0, {}))
             rig.server.timeline, rig.server.events = SimpleNamespace(on=True), SimpleNamespace(works=True, hidden=set())
-            before = rig.server._rev()
+            before, kept = rig.server._rev(), lambda: json.loads((tmp_path / "settings.json").read_text())["others"]
 
             async def choose(*ids):
                 return (await rig.client.post("/api/others", json={"cameras": ids})).status
 
+            assert set(await asyncio.gather(*(choose(f"camera.n{i}") for i in range(12)))) == {200} and [f.name for f in tmp_path.glob("*.json")] == ["settings.json"]
             assert await choose("camera.front_door_live_view", "camera.garage", "camera.garage") == 200
-            assert rig.server.others == ["camera.front_door_live_view", "camera.garage"] and rig.server._rev() != before  # every open page looks again
-            assert set(await asyncio.gather(*(choose(f"camera.n{i}") for i in range(12)))) == {200} and [f.name for f in file.parent.iterdir()] == ["others.json"]
-            await choose("camera.front_door_live_view", "camera.garage")
-            assert await choose("light.garage") == 400 and await choose("camera.a/../../b") == 400 and len(rig.server.others) == 2
-            rig.server.others = []
-            rig.server.keep_others(file)  # after a restart
-            assert rig.server.others == ["camera.front_door_live_view", "camera.garage"]
+            assert kept() == ["camera.front_door_live_view", "camera.garage"] and rig.server._rev() != before  # every open page looks again
+            assert await choose("light.garage") == 400 and await choose("camera.a/../../b") == 400 and len(kept()) == 2
+            assert (await rig.client.post("/api/phones", json={"phones": ["mobile_app_of_nobody"]})).status == 400
+            assert (await rig.client.post("/api/ring", json={"camera": "camera.garage"})).status == 404
 
     asyncio.run(main())
 
@@ -192,6 +191,26 @@ def test_the_login_reaches_go2rtc_but_no_log_line():
         url = streams.config(cams, login)["streams"]["ch0"][0]
         assert url.startswith("rtsp://admin:a%2Fb%40c%20d@")
         assert "a%2Fb" not in streams.LOGIN.sub("//***@", f'WRN error="dial" url={url}')
+
+    on(recorder(), body)
+
+
+def test_go2rtc_gets_nothing_the_app_knows(monkeypatch, tmp_path, caplog):
+    """It fills ${NAME} into its settings from its surroundings, and the streams' addresses are the recorder's own words."""
+    (tmp_path / "go2rtc").write_text("#!/bin/sh\nenv\n")
+    (tmp_path / "go2rtc").chmod(0o755)
+    monkeypatch.setattr(streams, "BINARY", str(tmp_path / "go2rtc"))
+    monkeypatch.setattr(streams, "CONFIG", str(tmp_path / "go2rtc.json"))
+    monkeypatch.setenv("SUPERVISOR_TOKEN", "the key")
+    caplog.set_level("DEBUG")
+
+    async def body(nvr, opts, _fake):
+        s = streams.Streams(lambda: load_credentials(opts))
+        await s.use((await discover.find(nvr, opts))[1])
+        while "go2rtc ended" not in caplog.text:
+            await asyncio.sleep(0.01)
+        await s.close()
+        assert "PATH=" in caplog.text and "the key" not in caplog.text
 
     on(recorder(), body)
 
