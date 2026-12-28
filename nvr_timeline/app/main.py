@@ -24,11 +24,13 @@ from exports import Exports  # noqa: E402
 from files import Files  # noqa: E402
 from first import WHERE, FirstStart, nobody  # noqa: E402
 from home import Home  # noqa: E402
+from names import Names  # noqa: E402
 from others import Others  # noqa: E402
 from past import KeyReader  # noqa: E402
 from play import Players  # noqa: E402
 from reolink import Credentials, NvrAuthError, NvrClient, NvrError, NvrGoneError, NvrPortError, address, load_credentials  # noqa: E402
 from replay import ReplayJob  # noqa: E402
+from sealed import seal  # noqa: E402
 from server import Server  # noqa: E402
 from settings import Settings  # noqa: E402
 from shots import Shots  # noqa: E402
@@ -151,6 +153,7 @@ async def run() -> None:
     home = Home()
     settings = Settings(DATA / "settings.json", before=PICTURES)
     shots = Shots(FOR_PHONES)
+    shots.names = Names(home, settings, nvr, events)
     others = Others(home, settings, timeline, events, shots, round(float(options.get("videos_gb") or VIDEOS_GB) * 1e9), lambda: address(options)[0])
     await others.keeper.start()
     loop = asyncio.get_running_loop()
@@ -192,4 +195,6 @@ async def run() -> None:
 
 
 if __name__ == "__main__":
+    if os.environ.get("NT_DOOR"):  # started by door.py: from here on that is its only way to Home Assistant
+        seal()
     asyncio.run(run())

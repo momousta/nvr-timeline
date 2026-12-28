@@ -47,6 +47,9 @@ class FakeHome:
         self.kept: dict = {}  # what it kept of them
         self.keeps_nothing = False
         self.called: list[tuple[str, dict]] = []
+        self.answer: dict | None = None  # what its AI says; None: that it can't
+        self.asked: list[dict] = []  # what that was asked
+        self.thinks = None  # what it waits for before it answers
         self.token = "t"
         self.breaks_at: list[str] = []  # it hangs up at these questions, once ("": before it says a word)
         self._pages: list[tuple[web.WebSocketResponse, dict]] = []
@@ -62,7 +65,8 @@ class FakeHome:
     async def _options(self, request: web.Request) -> web.Response:
         if self.keeps_nothing:
             return web.Response(status=400, text=f"Invalid options: {await request.text()}")
-        self.kept = (await request.json())["options"]
+        self.body = await request.json()
+        self.kept = self.body["options"]
         return web.json_response({"result": "ok"})
 
     async def _picture(self, request: web.Request) -> web.Response:
@@ -77,7 +81,7 @@ class FakeHome:
         login = await ws.receive_json()
         if await self._broke(ws, "auth"):
             return ws
-        if login["access_token"] != self.token:
+        if self.token is not None and login["access_token"] != self.token:
             await ws.send_json({"type": "auth_invalid"})
             await ws.close()
             return ws
@@ -101,7 +105,11 @@ class FakeHome:
                 result = self.flows
             elif kind == "get_services":
                 result = self.services
+            elif kind == "call_service" and d["domain"] == "ai_task":
+                asyncio.create_task(self._look(ws, d))
+                continue
             elif kind == "call_service":
+                assert d["domain"] == "notify"
                 self.called.append((d["service"], d["service_data"]))
             elif kind == "subscribe_events":
                 watching[d["id"]] = {d["event_type"]}
@@ -116,6 +124,16 @@ class FakeHome:
                 await ws.send_json({"id": d["id"], "type": "event", "event": {"a": {e: {"s": s, "a": a} for e, (s, a) in self.states.items() if e in d["entity_ids"]}}})
         self._pages.remove((ws, watching))
         return ws
+
+    async def _look(self, ws: web.WebSocketResponse, d: dict) -> None:
+        """Its AI, at a picture."""
+        self.asked.append(d["service_data"])
+        if self.thinks:
+            await self.thinks(d)
+        said = {"success": True, "result": {"response": {"data": self.answer} if d["return_response"] else None}}
+        if self.answer is None:
+            said = {"success": False, "error": {"code": "home_assistant_error", "message": "The limit for today is reached"}}
+        await ws.send_json({"id": d["id"], "type": "result", **said})
 
     async def _broke(self, ws: web.WebSocketResponse, at: str) -> bool:
         if at not in self.breaks_at:

@@ -46,6 +46,7 @@ OVERLAP_S = 60  # asked for once more: an event is listed as soon as it begins, 
 SETTLED_S = 120  # a day is complete this long after its end
 SEEN_AFTER_S = 5.5  # the recorder begins an event about 5 s before what it is about
 FILED_S = 12  # the recording of a moment can be read this much later
+NAMED, NEAR_S = ("person", "visitor", "motion"), 10  # an alert's name belongs to one of these that is no further away
 TRIES = 3
 MAX_PAGES = 100  # of 50 events; movement counts too
 FIND, FIND_NEXT, FIND_CLOSE = 272, 273, 274
@@ -92,6 +93,12 @@ def read_event(v: ET.Element, offset_s: int) -> list[list]:
     return [[at, kind, max(1, int((end - start).total_seconds()))] for kind in dict.fromkeys(k for word, k in KINDS.items() if word in what)]
 
 
+def _called(e: list, names: list[list]) -> list:
+    """An event, with the name an alert of its time got."""
+    name = next((n for at, n in names if e[0] - NEAR_S <= at <= e[0] + e[2] + NEAR_S), "") if e[1] in NAMED else ""
+    return [*e, 0][:4] + [name] if name else e
+
+
 class Events:
     """`keep`: days they are kept; `back`: days that are asked for after the first start; `files`: the user's own list."""
 
@@ -104,7 +111,8 @@ class Events:
         self.hidden: set[str] = set()  # types nobody here wants to see: chosen on the page, the same on every device
         self.also: set[str] = set()  # cameras without a recorder that are on the page
         # UTC day -> {"until": {camera: asked up to}, "cams": {camera: [[start, kind, seconds]]}}. Without a recorder: the seconds of
-        # its video (0: there is none), and as a fourth how much later than the start that begins.
+        # its video (0: there is none), and as a fourth how much later than the start that begins. With "names": {camera: [[when, name]]}, once
+        # an alert got one.
         self._days: dict[int, dict] = {}
         self._writing = asyncio.Lock()
         self._have: set[tuple[str, str, int]] = set()  # events with a picture: (camera, kind, start)
@@ -141,7 +149,7 @@ class Events:
         for p in (self.root / "e").glob("*.json"):
             try:
                 d = json.loads(p.read_text())
-                self._days[int(p.stem)] = {"until": d["until"], "cams": d["cams"]}
+                self._days[int(p.stem)] = {k: d[k] for k in ("until", "cams")} | ({"names": d["names"]} if "names" in d else {})
                 self._tell(int(p.stem))
             except (OSError, ValueError, KeyError, TypeError) as err:
                 _LOGGER.warning("%s is unreadable (%s)", p, err)
@@ -163,8 +171,10 @@ class Events:
         self._watched = time.monotonic()
 
     def day(self, day: int) -> dict:
-        """camera -> [[start (epoch s), kind, seconds]]"""
-        kept = self._days.get(day, {}).get("cams", {})
+        """camera -> [[start (epoch s), kind, seconds]], with more for those that have it: how much later the video begins, a name"""
+        held = self._days.get(day, {})
+        names = held.get("names", {})
+        kept = {cam: [_called(e, names[cam]) for e in events] if cam in names else events for cam, events in held.get("cams", {}).items()}
         if self.files is None:
             return {cam: events for cam, events in kept.items() if events and (cam in self.also or "." not in cam)}
         ours = {cam: [e for e in events if e[1] == "live" or cam in self.also] for cam, events in kept.items() if cam in self.also or "." not in cam}
@@ -184,6 +194,15 @@ class Events:
         day["cams"][cam] = sorted([e for e in day["cams"].get(cam, []) if e[:2] != [at, kind]] + [[at, kind, seconds, begins]])
         self._tell(at // DAY)
         await self._save_day(at // DAY)
+
+    async def named(self, cam: str, at: float, name: str) -> None:
+        """An alert of that moment got a name (names.py): the list has it too."""
+        if self.keep <= 0:
+            return
+        day = int(at // DAY)
+        self._days.setdefault(day, {"until": {}, "cams": {}}).setdefault("names", {}).setdefault(cam, []).append([int(at), name])
+        self._tell(day)
+        await self._save_day(day)
 
     def last(self, cam: str, kinds: tuple[str, ...], since: float) -> tuple[int, str] | None:
         """The last of these that began after a moment."""
@@ -323,7 +342,8 @@ class Events:
             await bc.close()
 
     def _tell(self, day: int) -> None:
-        self.revs[str(day)] = f"{zlib.crc32(json.dumps(self._days[day]['cams']).encode()):08x}"
+        d = self._days[day]
+        self.revs[str(day)] = f"{zlib.crc32(json.dumps([d['cams'], d['names']] if 'names' in d else d['cams']).encode()):08x}"
 
     # ── their pictures ──
     def _path(self, key: tuple[str, str, int]) -> Path:

@@ -12,7 +12,7 @@ import logging
 import secrets
 import time
 from pathlib import Path
-from typing import Awaitable, Callable, Iterator
+from typing import TYPE_CHECKING, Awaitable, Callable, Iterator
 
 import av
 from PIL import Image
@@ -21,34 +21,57 @@ from apart import apart
 from clip import OPEN_S, opened
 from taps import TURN
 
+if TYPE_CHECKING:
+    from names import Names
+
 _LOGGER = logging.getLogger("nvr_timeline.shots")
 OURS = "[0-9a-f]" * 16 + ".???"  # their names
 KEPT_S = 86400
 MOST = 200_000_000  # bytes of them
 FILM_S, FILM_FPS, FILM_WIDTH = 4.0, 4, 400
 LONGEST_S = 20.0  # once it is open: then it is over, whatever comes
+NAME_S = 3.0  # so long the moving picture waits for a name, so that one message brings both
 QUIET = {"alert_once": True, "push": {"interruption-level": "passive", "sound": "none"}}  # the same message again, without a second sound
 
 
 class Shots:
     def __init__(self, folder: Path) -> None:
         self.folder = folder
+        self.names: Names | None = None
 
-    async def follow(self, title: str, url: str, rotate: int, send: Callable[..., Awaitable[None]]) -> None:
-        """Send the message again, quietly, with its picture, and once more with the moving one. `url`: the camera's live video."""
+    async def follow(self, title: str, url: str, rotate: int, send: Callable[..., Awaitable[None]], about: tuple | None = None) -> None:
+        """Send the message again, quietly, with its picture, and once more with the moving one. `url`: the camera's live video. `about`: (camera,
+        when, the recorder's Camera or None) when it is about somebody: they may get a name (names.py), `who` of `send`."""
         name, loop, first = secrets.token_hex(8), asyncio.get_running_loop(), asyncio.Event()
         still, moving = self.folder / f"{name}.jpg", self.folder / f"{name}.gif"
         film = asyncio.ensure_future(apart(lambda: _shoot(url, rotate, still, moving, lambda: loop.call_soon_threadsafe(first.set))))
         film.add_done_callback(lambda f: (first.set(), f.cancelled() or f.exception()))  # (taken here: asyncio would log it, address and all)
         await first.wait()
-        if still.exists():
-            await send(image=f"/media/local/{self.folder.name}/{still.name}", **QUIET)
+        asked = None
         try:
-            await film
-            await send(image=f"/media/local/{self.folder.name}/{moving.name}", **QUIET)
-        except (av.error.FFmpegError, OSError, IndexError, ValueError) as err:  # (its words may hold the address)
-            _LOGGER.info("%s: no moving picture for the message (%s)", title, type(err).__name__)
+            if still.exists():
+                asked = self.names.ask(still, *about) if self.names and about else None
+                await send(image=self._at(still), **QUIET)
+            last, moves = still, False
+            try:
+                await film
+                last, moves = moving, True
+            except (av.error.FFmpegError, OSError, IndexError, ValueError) as err:  # (its words may hold the address)
+                _LOGGER.info("%s: no moving picture for the message (%s)", title, type(err).__name__)
+            if asked:
+                await asyncio.wait([asked], timeout=NAME_S)
+            who = asked.result() if asked and asked.done() else ""
+            if moves or who:
+                await send(who=who, image=self._at(last), **QUIET)
+            if asked and not who and (who := await asked):  # it took longer
+                await send(who=who, image=self._at(last), **QUIET)
+        finally:
+            if asked:
+                asked.cancel()
         await self.tidy()
+
+    def _at(self, picture: Path) -> str:
+        return f"/media/local/{self.folder.name}/{picture.name}"
 
     async def tidy(self) -> None:
         await asyncio.to_thread(self._tidy)

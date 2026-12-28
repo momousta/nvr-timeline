@@ -27,6 +27,7 @@
     POST /api/phones                {phones: [id]}  which phones are called when somebody rings, and told what the cameras see
     POST /api/alerts                {alerts: {camera: [type]}}  what they are told: person, car, animal, motion
     POST /api/snooze                {cameras: [id], until: <ms>}  nothing about these until then; 0: again at once
+    POST /api/names                 {ai: entity}  which AI of Home Assistant's names who is seen ("": none); for its administrators
     POST /api/ring                  {camera: entity}  a try: calls them
     GET  /api/ring/<camera>/<name>  {fresh, test}: did somebody just ring there, and was it only a try? (Answer's link asks before it opens the microphone)
     POST /api/setup                 {address, username, password}  the recorder, at the first start; for administrators of Home Assistant
@@ -68,6 +69,7 @@ from baichuan import BcError
 from controls import MAX_SIREN_S, Controls
 from cut import MAX_CUT_S, Cutter
 from discover import Camera
+from door import AI
 from events import Events
 from exports import MAX_SNAPSHOT_BYTES, Exports, clean_title, file_name, image_type, jpeg_with_time, local_time
 from first import FirstStart
@@ -151,7 +153,7 @@ class Server:
             ("GET", "/hls/{name}/index.m3u8", self.playlist), ("GET", "/hls/{name}/init.mp4", self.init), ("GET", "/hls/{name}/{segment}", self.segment),
             ("POST", "/api/cut", self.cut), ("GET", "/api/cut/{id}", self.cut_status), ("POST", "/api/cut/{id}/cancel", self.cut_cancel),
             ("GET", "/api/state", self.state), ("POST", "/api/light", self.light), ("POST", "/api/siren", self.siren), ("POST", "/api/show", self.show), ("POST", "/api/others", self.set_others),
-            ("POST", "/api/motion", self.set_motion), ("POST", "/api/watch", self.watch), ("POST", "/api/phones", self.set_phones), ("POST", "/api/alerts", self.set_alerts), ("POST", "/api/snooze", self.snooze), ("POST", "/api/ring", self.try_ring), ("GET", "/api/ring/{camera}/{name}", self.ring),
+            ("POST", "/api/motion", self.set_motion), ("POST", "/api/watch", self.watch), ("POST", "/api/phones", self.set_phones), ("POST", "/api/alerts", self.set_alerts), ("POST", "/api/snooze", self.snooze), ("POST", "/api/names", self.set_names), ("POST", "/api/ring", self.try_ring), ("GET", "/api/ring/{camera}/{name}", self.ring),
             ("POST", "/api/setup", self.set_up),
             ("POST", "/api/save", self.save), ("GET", "/export/{id}/{file}", self.export), ("GET", "/api/health", self.health),
         ):  # fmt: skip
@@ -574,6 +576,16 @@ class Server:
     async def snooze(self, request: web.Request) -> web.Response:
         d = await request.json()
         await self.alerts.snooze(self._cams(d["cameras"]), min(float(d["until"]) / 1000, time.time() + LONGEST_SNOOZE_S))
+        return await self.state(request)
+
+    async def set_names(self, request: web.Request) -> web.Response:
+        """An AI gets photos from then on: an administrator says so, or nobody."""
+        if not await self.first.may(user_of(request)):
+            return error(403, "not_you", "Only an administrator of Home Assistant can do this.")
+        ai = str((await request.json())["ai"])
+        if ai and not AI.fullmatch(ai):
+            raise ValueError
+        await self.alerts.shots.names.choose(ai)
         return await self.state(request)
 
     async def try_ring(self, request: web.Request) -> web.Response:

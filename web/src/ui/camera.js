@@ -9,7 +9,7 @@
  */
 import { LitElement, css, html, nothing } from "lit";
 import {
-  mdiAlarmLight, mdiCamera, mdiChevronLeft, mdiClose, mdiDownload, mdiFlashlight, mdiFlashlightOff, mdiFullscreen, mdiFullscreenExit,
+  mdiAlarmLight, mdiCamera, mdiCheck, mdiChevronLeft, mdiClose, mdiDownload, mdiFlashlight, mdiFlashlightOff, mdiFullscreen, mdiFullscreenExit,
   mdiMicrophone, mdiMicrophoneOff, mdiOpenInApp, mdiPhoneHangup, mdiVolumeHigh, mdiVolumeOff,
 } from "@mdi/js";
 
@@ -23,7 +23,7 @@ import { Talk } from "../core/talk.js";
 import { Watch } from "../core/watch.js";
 import { TurnWatcher, portraitScreen } from "../util/landscape.ts";
 import { canOpenReolink, reolinkLink, reolinkUid } from "../util/reolink-app.ts";
-import { span } from "../util/time.js";
+import { clockS, span } from "../util/time.js";
 import { bell } from "./alerts.js";
 import { icon } from "./icon.js";
 import { chips, chooser, eventList, lowHigh, openCalendar, pressed, whenLine, writeMoment } from "./parts.js";
@@ -52,6 +52,7 @@ export class HcCamera extends LitElement {
     first: { attribute: false },
     answer: { type: Boolean, reflect: true },
     test: { type: Boolean },
+    moment: { attribute: false },
     full: { type: Boolean, reflect: true },
     _ui: { type: Boolean, reflect: true, attribute: "ui" },
     _turn: { state: true },
@@ -74,6 +75,8 @@ export class HcCamera extends LitElement {
     .pic { position: relative; margin: 0 -10px; }
     hc-stage { width: 100%; aspect-ratio: var(--shape); max-height: min(58cqh, 100cqw * 1.2); }
     .acts { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; padding: 6px 0 10px; }
+    .use { display: flex; width: 100%; max-width: 640px; margin: 6px auto 2px; }
+    .use b { font-variant-numeric: tabular-nums; }
     .act { display: grid; justify-items: center; gap: 5px; font-size: 12px; font-weight: 500; color: #c9d0d9; min-width: 0; }
     .act > span { position: relative; width: 46px; height: 46px; border-radius: 50%; background: var(--card); color: #fff; display: grid; place-items: center; transition: background 0.15s; }
     .act.on > span { background: #fff; color: #101214; }
@@ -109,6 +112,7 @@ export class HcCamera extends LitElement {
     :host([full]) .bar { position: absolute; z-index: 3; top: 0; left: 0; right: 0; padding: env(safe-area-inset-top) 10px 0; background: linear-gradient(rgba(0,0,0,.6), transparent); text-shadow: 0 1px 5px #000; }
     :host([full]) .under { position: absolute; z-index: 2; left: 0; right: 0; bottom: 0; padding: 26px 14px calc(8px + env(safe-area-inset-bottom)); background: linear-gradient(transparent, rgba(0,0,0,.78) 45%); display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 14px; align-items: center; }
     :host([full]) .when { grid-column: 2; min-height: 36px; }
+    :host([full]) .use { grid-column: 2; height: 38px; margin: 0; }
     :host([full]) hc-track { grid-column: 2; height: 74px; margin: 0; opacity: 0.94; }
     :host([full]) .acts { grid-row: 1 / 3; grid-column: 1; grid-auto-flow: row; grid-template-columns: repeat(4, 1fr); padding: 0; gap: 8px; }
     :host([full]) .act { font-size: 0; gap: 0; }
@@ -122,7 +126,7 @@ export class HcCamera extends LitElement {
     :host([full]:not([ui])) .bar, :host([full]:not([ui])) .under { opacity: 0; pointer-events: none; }
     @container hc (max-width: 520px) {
       :host([full]) .under { grid-template-columns: 1fr; }
-      :host([full]) .when, :host([full]) hc-track, :host([full]) .acts { grid-column: 1; grid-row: auto; }
+      :host([full]) .when, :host([full]) .use, :host([full]) hc-track, :host([full]) .acts { grid-column: 1; grid-row: auto; }
       :host([full]) .acts { grid-auto-flow: column; grid-template-columns: none; padding-top: 8px; }
     }
 
@@ -278,6 +282,27 @@ export class HcCamera extends LitElement {
   _write() {
     const e = this._during;
     writeMoment(this.renderRoot, this.head, this.hass?.locale, e ? e.name || describe(e.kind).name : "");
+    const use = this.renderRoot.querySelector(".use b");
+    const at = use ? clockS(this._now().t, this.hass?.locale) : "";
+    if (use && use.textContent !== at) use.textContent = at;
+  }
+
+  /**
+   * A button of the page's own for the moment on the screen: { label, icon, cameras, run({ camera, t, event }) }. The one this was opened
+   * with (large: it is why this is open), or homeCameras.moment on any camera (small). `icon`: an SVG path.
+   */
+  get _button() {
+    const m = this.moment || window.homeCameras?.moment;
+    return !this.answer && m?.run && (!m.cameras || m.cameras.includes(this.camera)) ? m : null;
+  }
+
+  _now() {
+    const e = this._during;
+    return { camera: this.camera, t: Math.round(e ? e.t : this.head.now()), event: e ? { t: e.t, kind: e.kind, name: e.name || "" } : null };
+  }
+
+  _use(m) {
+    Promise.resolve(this._now()).then((now) => m.run(now)).catch((e) => this._say(`That didn't work: ${e?.message || e}`, true));
   }
 
   /** The event that was opened, while its moment is on screen, or null. */
@@ -661,6 +686,7 @@ export class HcCamera extends LitElement {
           ${this.answer ? this._call() : nothing}
           <div class="under">
             ${whenLine(this, { playing, onPlay: () => this._play(), right: c.hd ? lowHigh(memory.quality, (q) => this._quality(q)) : nothing })}
+            ${this.moment && this._button ? html`<button class="btn go use" @click=${() => this._use(this.moment)}>${icon(this.moment.icon || mdiCheck)}<span>${this.moment.label || "Use this moment"} \u00b7 <b></b></span></button>` : nothing}
             ${this._actions(c)}
             ${past ? html`<hc-track .head=${head} .house=${this.house} .cameras=${[c]} .film=${c.id} .locale=${this.hass.locale} .pressed=${pressed} .turn=${this._turn} @hc-event=${(e) => this.openEvent(e.detail.event)}></hc-track>` : nothing}
           </div>
@@ -693,6 +719,7 @@ export class HcCamera extends LitElement {
     const light = this.hass.states[c.light];
     const siren = this.hass.states[c.siren];
     const sounding = sirenOn(this.hass, c);
+    const own = this._button;
     return html`<div class="acts" @click=${() => this._showUi()}>
       ${c.talk ? this._act(talk.state === "connecting" ? "Calling" : talk.state === "on" ? "Mute" : "Talk", mdiMicrophone, () => this._toggleTalk(), { cls: `talk ${talk.state === "on" ? "on" : talk.state === "connecting" ? "busy" : ""}`, label: talk.state === "on" ? "Turn the microphone off" : "Talk" }) : nothing}
       ${this._act("Sound", this._sound ? mdiVolumeHigh : mdiVolumeOff, () => this._setSound(!this._sound), { cls: this._sound ? "on" : "", label: this._sound ? "Turn the sound off" : "Turn the sound on" })}
@@ -700,6 +727,7 @@ export class HcCamera extends LitElement {
       ${this._plays && (!c.film || this._video) ? this._act("Download", mdiDownload, () => this._download(), { label: "Download a part of the recording" }) : nothing}
       ${light ? this._act("Light", light.state === "on" ? mdiFlashlight : mdiFlashlightOff, () => this._light(), { cls: light.state === "on" ? "lit" : "", label: light.state === "on" ? "Turn the light off" : "Turn the light on", disabled: light.state === "unavailable" }) : nothing}
       ${siren ? this._act(sounding ? "Stop" : "Siren", mdiAlarmLight, () => this._sirenTap(), { cls: `siren ${sounding ? "red" : ""}`, label: sounding ? "Stop the siren" : "Siren (asks first)", disabled: siren.state === "unavailable" }) : nothing}
+      ${!this.moment && own ? this._act(own.label || "Use", own.icon || mdiCheck, () => this._use(own)) : nothing}
       ${this._act("Full", this.full ? mdiFullscreenExit : mdiFullscreen, () => this.toggleFull(), { label: this.full ? "Leave full screen" : "Full screen" })}
     </div>`;
   }

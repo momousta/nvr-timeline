@@ -20,4 +20,5 @@ COPY LICENSE THIRD_PARTY.md /usr/share/licenses/nvr_timeline/
 COPY app /app
 # It can't write to its own program (apparmor.txt), so Python's compiled copies are made here.
 RUN python -m compileall -q /app
-CMD ["python", "-u", "/app/main.py"]
+# The way to Home Assistant, which starts the app itself.
+CMD ["python", "-u", "/app/door.py"]

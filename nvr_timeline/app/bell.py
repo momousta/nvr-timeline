@@ -7,6 +7,7 @@ import logging
 import secrets
 import time
 
+from door import RANG, TRIED
 from home import Home
 from settings import Settings
 from shots import Shots
@@ -74,14 +75,15 @@ class Bell:
             "actions": [{"action": "URI", "title": "Answer", "uri": f"{page}/answer/{other.id}/{name}"}, {"action": "URI", "title": "Look", "uri": look}],
             "push": {"interruption-level": "time-sensitive"},
         }  # fmt: skip
-        text = "This is only a try: nobody rang." if test else "Somebody is at the door."
+        text = TRIED if test else RANG
 
-        async def send(**more) -> None:
-            await self.home.push(self.settings["phones"], {"title": other.name, "message": text, "data": {**data, **more}})
+        async def send(who: str = "", **more) -> None:
+            await self.home.push(self.settings["phones"], {"title": f"{other.name} \u2013 {who}" if who else other.name, "message": text, "data": {**data, **more}})
 
         await send()
         if self.settings["phones"] and (url := other.stream(self.home)):
-            await self.shots.follow(other.name, url, 0, send)
+            await self.shots.follow(other.name, url, 0, send, None if test else (other.id, time.time(), None))
+
     async def close(self) -> None:
         for t in list(self._tasks):
             t.cancel()

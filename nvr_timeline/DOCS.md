@@ -102,9 +102,14 @@ The same phones can be told what the cameras see. At first they are told nothing
 - A tap on it shows the camera: live for two minutes, later the recording of that moment.
 - **Snooze 2 h** keeps that camera quiet on everybody's phone; **Snooze…** lets you choose how long. It keeps recording. A doorbell
   still rings. **Siren** opens the camera and asks first.
+- **Names from an AI:** "Front – Amazon delivery" instead of "Front – Person". Off until an administrator of Home Assistant chooses one, at the
+  end of **Set up**. Home Assistant has to have an AI that can look at pictures, Google Gemini for example (**Settings > Devices & services >
+  Add integration**). From then on it gets a photo of each alert about a person or *Motion*, and of who rings, always with the same
+  question: what is clearly visible, and never who somebody is. The first message never waits for it. The name comes with the moving picture
+  or a little later, and the list on the page has it too. Alerts about cars and animals aren't shown to it.
 - The same kind seen again within 40 seconds is the same visit, and not told twice.
-- A phone takes at most 500 messages a day from Home Assistant, and an alert with its pictures is three. So after 80 alerts a day
-  they come without pictures, and after 160 they stop until midnight UTC: the rest is kept for the doorbell and for Home Assistant's
+- A phone takes at most 500 messages a day from Home Assistant, and an alert with its pictures is three (four, when a name comes late). So
+  after about 80 alerts a day they come without pictures and names, and after 160 they stop until midnight UTC: the rest is kept for the doorbell and for Home Assistant's
   own messages. A camera on a busy street is better left without alerts for cars.
 - On Android the messages have a channel of their own, *Cameras*.
 - The choice is the same for everybody, and everybody who opens the page can change it.
@@ -134,6 +139,15 @@ name: Yard                  # optional; false: none
   `?t=<time in ms>` opens it at that moment, `?answer=1` with sound and microphone, `?alerts=1` with the sheet that snoozes its alerts.
 - `bottom: 84` keeps so much free for a bar at the bottom of the dashboard. A link to `#camera-alerts` opens the alerts' sheet on any page.
 - A small live picture (`home-camera`) wakes a sleeping camera up. The page with all of them doesn't.
+- **A button of your own for the moment on the screen,** for a script or a page of yours. It gets the camera, the time in ms, and what was
+  opened from the list (`{ t, kind, name }`) or null:
+
+```js
+homeCameras.moment = { label: "Keep this", cameras: ["ch0"], run({ camera, t, event }) { /* … */ } }; // small, beside Photo; cameras: optional
+homeCameras.open("ch0", { t, moment: { label: "Use this moment", run } });                            // large, to pick a moment this one time
+```
+
+  `icon` (optional) is an SVG path. The view stays open until `homeCameras.close()`. `homeCameras.house()?.can.moment` says whether the app has this.
 
 ## Together with what you have
 
@@ -162,7 +176,9 @@ WebRTC does. go2rtc has to have its usual ports, 1984 and 8554, and WebRTC has t
 | `rings`, `moves` | What tells that somebody rings or that something moves: a `binary_sensor` or an `event` |
 
 Once every camera is listed, the page has that order. The live view of a camera without `channel` is recorded while somebody watches it,
-wherever that is, with date and time on it, and kept like the videos of a Ring camera (above), in the same **Room for videos**.
+wherever that is, with date and time on it, and kept like the videos of a Ring camera (above), in the same **Room for videos**. A program that
+reads such a stream all day counts as somebody, too. For the date and time the video is encoded once more: that takes a part of one core
+as long as somebody watches.
 
 **Photos and clips of your own automations** (`clips`). They are the list of what happened then, and the recorder isn't asked for its own.
 The app reads them in `media/snapshots/<id>/`, and only reads:
@@ -212,11 +228,15 @@ name, from Home Assistant or another app: `http://d1fb3b45-nvr-timeline:8099`. N
 ## Good to know
 
 - **Who can open it:** everybody who can log in to Home Assistant. It has no port of its own.
-- **What it talks to:** the recorder, Home Assistant and Ring-MQTT, and your own go2rtc if you name one. Nobody else. It may use Home Assistant's API, as an
-  administrator: it reads the lists of devices, entities and phones, listens to the cameras you added and takes their pictures,
-  sends messages to the phones you chose, and hears the Snooze button of those. For the first start it also looks there for the address
-  of a Reolink recorder, and in the list of users whether whoever types its password is an administrator. The messages go through Home Assistant's push service,
-  and Google's or Apple's. Home Assistant's security rating for it is the highest (8).
+- **What it talks to:** the recorder, Home Assistant and Ring-MQTT, and your own go2rtc if you name one. Nobody else. The messages go
+  through Home Assistant's push service, and Google's or Apple's; the photos for *Names from an AI* to the AI that was chosen.
+- **What it may do in Home Assistant:** an app that uses its API gets an administrator's key. Here only a small program of its own has it
+  (`app/door.py`), and the rest of the app can't get at it. That program lets through: the lists of devices, entities and services, and
+  of what Home Assistant has discovered; what a sensor, an event or a camera says, and a camera's picture (the app asks for those of the
+  cameras you added); a message to a phone, with a title and one of this app's own texts, which can open this app's page and nothing else,
+  and its Snooze button; the question to an AI; whether a user
+  is an administrator; and this app's own options, of which only the recorder's address and login can be changed. The rest is refused, and
+  the log says so. Home Assistant's security rating for this app is the highest (8).
 - **Home Assistant's folders:** it has one of its own, `media/nvr_timeline`, and may read `media/snapshots`, which it does only with
   *Photos and clips of your own automations*. Nothing else.
 - **The pictures of the messages** are in `media/nvr_timeline`: a phone can't fetch them from
@@ -227,7 +247,7 @@ name, from Home Assistant or another app: `http://d1fb3b45-nvr-timeline:8099`. N
   script, and the timers. For an administrator, also whether two-way audio is on. All of it as whoever is looking, with their rights.
 - **The load on the recorder:** one connection per camera, always, for the pictures and everybody who watches Low; one more for
   each camera somebody watches in High, and one for the alerts. A recorder carries only so many: the one this was made with restarts at about 28.
-- **The load on Home Assistant:** on a small PC 5 to 25% of one core, and about 300 MB of memory. On a Raspberry Pi: not known yet.
+- **The load on Home Assistant:** on a small PC 5 to 25% of one core, and about 350 MB of memory. On a Raspberry Pi: not known yet.
 - **An iPhone** needs iOS 17.1 or newer.
 
 ## What it was tried with
@@ -236,8 +256,8 @@ One recorder: an NVS8 with firmware 3.6. Other Reolink recorders may work or not
 
 Ring-MQTT 5.9 with a real doorbell and a real camera: pictures and videos. The recorder's word for the alerts, and switching a port of it
 on, with the real one; a first start with all ports off only with a made-up one. Home Assistant's own Ring integration, talk and Answer
-only with a made-up doorbell in a real Home Assistant (2026.12), and made-up phones. Talk on a real iPhone: not tried yet. *On your own
-dashboards* and *Together with what you have*: in the one house that has all of it.
+only with a made-up doorbell in a real Home Assistant (2026.12), and made-up phones. On a real iPhone the page, but Answer not yet. The names with Google Gemini. *On your own dashboards* and *Together
+with what you have*: in the one house that has all of it.
 
 ## When something is wrong
 

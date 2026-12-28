@@ -10,7 +10,7 @@
 import { LitElement, css, html, nothing } from "lit";
 import { mdiBell, mdiBellSleep, mdiChevronDown } from "@mdi/js";
 
-import { currentHass } from "../core/ha.js";
+import { around, currentHass } from "../core/ha.js";
 import { house } from "../core/house.js";
 import { TYPES } from "../core/kinds.js";
 import { Playhead } from "../core/playhead.js";
@@ -24,6 +24,7 @@ import "./stage.js";
 const KEPT = "nt-snooze-for";
 export const HASH = "#camera-alerts";
 const SETTLE_MS = 4000; // Home Assistant's answer comes well within this
+const SEES = 2; // an AI of Home Assistant's that takes pictures (AITaskEntityFeature.SUPPORT_ATTACHMENTS)
 
 /** The bell of the page (every camera) or of one of them. */
 export function bell(h, hass, { camera, cls }) {
@@ -193,6 +194,22 @@ export class HcAlerts extends LitElement {
     this._tell("api/phones", { phones: h.phones.filter((p) => p.on).map((p) => p.id) });
   }
 
+  /** An administrator's: a photo of who is seen goes to that AI. */
+  _names() {
+    const hass = around();
+    if (!hass?.user?.is_admin) return nothing;
+    const { ai } = this.house;
+    const able = Object.values(hass.states).filter((s) => s.entity_id.startsWith("ai_task.") && s.attributes.supported_features & SEES);
+    const pick = (id) => {
+      this.house.ai = { id, problem: "" };
+      this._tell("api/names", { ai: id });
+    };
+    return html`<h3>Names from an AI</h3>
+      ${able.length ? html`<div class="list">${able.map((s) => html`<button class="row plain" role="switch" aria-checked=${s.entity_id === ai.id} @click=${() => pick(s.entity_id === ai.id ? "" : s.entity_id)}><span><b>${s.attributes.friendly_name || s.entity_id}</b></span><i></i></button>`)}</div>` : nothing}
+      ${ai.id && ai.problem ? html`<p class="bad">No name the last time: ${ai.problem}</p>` : nothing}
+      <p>${able.length ? "\u201cAmazon delivery\u201d instead of \u201cPerson\u201d. This AI gets a photo of each alert about a person or Motion, and of who rings." : "Home Assistant can have one that tells \u201cAmazon delivery\u201d from \u201cPerson\u201d, Google Gemini for example: Settings, Devices & services. Then it can be chosen here."}</p>`;
+  }
+
   _choose() {
     const h = this.house;
     const cams = h.cameras.filter((c) => tellable(h, c).length);
@@ -201,7 +218,8 @@ export class HcAlerts extends LitElement {
       ${h.bells.length ? html`<p>When somebody rings, these phones are called at once, with Answer.${h.phones.some((p) => p.on) ? html` <button class="link" @click=${() => currentHass().post("api/ring", { camera: h.bells[0] })}>Try it now</button>` : nothing}</p>` : nothing}
       <h3>What is told</h3>
       <div class="list">${cams.map((c) => html`<div class="row plain"><span><b>${c.name}</b></span><div class="types">${tellable(h, c).map((t) => html`<button role="switch" aria-checked=${!!h.alerts[c.id]?.includes(t)} style="--c:${TYPES[t].color}" title=${TYPES[t].name} aria-label="${c.name}: ${TYPES[t].name}" @click=${() => this._flip(c, t)}>${icon(TYPES[t].icon)}</button>`)}</div></div>`)}</div>
-      <p>A message at once, then with a picture. The choice is the same for everybody who opens this page.</p>`;
+      <p>A message at once, then with a picture. The choice is the same for everybody who opens this page.</p>
+      ${this._names()}`;
   }
 
   render() {

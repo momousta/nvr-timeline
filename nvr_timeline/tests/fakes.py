@@ -28,6 +28,14 @@ class FakeNvr:
         self.asked: list[tuple[str, dict]] = []
         self.app = web.Application()
         self.app.router.add_post("/cgi-bin/api.cgi", self.api)
+        self.app.router.add_get("/cgi-bin/api.cgi", self._snap)
+        self.photo, self.photos = b"", []  # what a camera shows; whose was asked for
+
+    async def _snap(self, request: web.Request) -> web.Response:
+        if request.query.get("token") not in self.tokens:
+            return web.json_response([{"cmd": "Snap", "code": 1, "error": {"detail": "please login first", "rspCode": -6}}])
+        self.photos.append(int(request.query["channel"]))
+        return web.Response(body=self.photo, content_type="image/jpeg")
 
     async def api(self, request: web.Request) -> web.Response:
         cmd = request.query.get("cmd")

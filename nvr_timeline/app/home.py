@@ -1,7 +1,9 @@
 """Home Assistant, as this app sees it: one websocket for the registries, the few states it cares about, and services.
 
+It asks through door.py, a program of its own that has the key to Home Assistant and passes on only what this app needs.
+
 It comes back by itself, and nothing else here stops working while Home Assistant is away: the cameras of the recorder don't
-need it. (Outside of Home Assistant, in a test for example, there is no token, and then no connection either.)
+need it. (Outside of Home Assistant, on somebody's PC for example, there is no such way, and then no connection either.)
 """
 
 from __future__ import annotations
@@ -16,12 +18,10 @@ from urllib.parse import urlsplit
 import aiohttp
 
 _LOGGER = logging.getLogger("nvr_timeline.home")
-TOKEN = os.environ.get("SUPERVISOR_TOKEN", "")
-SUPERVISOR = os.environ.get("NT_SUPERVISOR", "http://supervisor")
+DOOR = os.environ.get("NT_DOOR", "")  # where door.py listens
 AGAIN_S = (2, 5, 10, 30)
 ANSWER_S = 15.0
 SETTLE_S = 2.0  # a change of the registries seldom comes alone
-ACTION = "mobile_app_notification_action"
 
 
 class HomeError(Exception):
@@ -51,8 +51,8 @@ class Home:
         self._soon: asyncio.Task | None = None
 
     async def start(self) -> None:
-        if TOKEN:
-            self._session = aiohttp.ClientSession(headers={"Authorization": f"Bearer {TOKEN}"}, timeout=aiohttp.ClientTimeout(total=30))
+        if DOOR:
+            self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
             self._go(self._run())
 
     async def close(self) -> None:
@@ -73,8 +73,7 @@ class Home:
         tries = 0
         while True:
             try:
-                async with self._session.ws_connect(f"{SUPERVISOR}/core/websocket", max_msg_size=0, heartbeat=30) as ws:
-                    await self._login(ws)
+                async with self._session.ws_connect(f"{DOOR}/websocket", max_msg_size=0) as ws:
                     self._ws, self._watch_id = ws, 0
                     ready = self._go(self._ready())
                     async for m in ws:
@@ -94,16 +93,10 @@ class Home:
             await asyncio.sleep(AGAIN_S[min(tries, len(AGAIN_S) - 1)])
             tries += 1
 
-    async def _login(self, ws: aiohttp.ClientWebSocketResponse) -> None:
-        await ws.receive_json(timeout=ANSWER_S)  # auth_required
-        await ws.send_json({"type": "auth", "access_token": TOKEN})
-        if (await ws.receive_json(timeout=ANSWER_S)).get("type") != "auth_ok":
-            raise HomeError("the login was refused")
-
     async def _ready(self) -> None:
         try:
             if not self.slug:
-                self.slug = await self._own_name()
+                self.slug = str((await self._own())["slug"])
             for kind in ("device_registry_updated", "entity_registry_updated"):
                 await self.ask({"type": "subscribe_events", "event_type": kind})
             await self._registries()
@@ -118,14 +111,19 @@ class Home:
             if self._ws:
                 await self._ws.close()
 
-    async def _own_name(self) -> str:
+    async def _own(self) -> dict:
+        """What the Supervisor says about this app: {"slug", "options"}."""
+        if self._session is None:
+            raise HomeError("Home Assistant is away")
         try:
-            async with self._session.get(f"{SUPERVISOR}/addons/self/info") as r:
-                return str((await r.json())["data"]["slug"])
-        except (aiohttp.ClientError, asyncio.TimeoutError, KeyError, TypeError, ValueError):
-            raise HomeError("the Supervisor doesn't say what this app is called") from None
+            async with self._session.get(f"{DOOR}/options") as r:
+                if r.status != 200:
+                    raise HomeError(f"no answer from the Supervisor ({r.status})")
+                return await r.json()
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
+            raise HomeError(f"no answer from the Supervisor ({type(err).__name__})") from None
 
-    async def ask(self, message: dict) -> object:
+    async def ask(self, message: dict, seconds: float = ANSWER_S) -> object:
         """-> its result. Raises HomeError."""
         if self._ws is None:
             raise HomeError("Home Assistant is away")
@@ -134,7 +132,7 @@ class Home:
         self._waiting[n] = answer
         try:
             await self._ws.send_json({"id": n, **message})
-            return await asyncio.wait_for(answer, ANSWER_S)
+            return await asyncio.wait_for(answer, seconds)
         except (asyncio.TimeoutError, ConnectionError):
             raise HomeError(f"no answer to {message['type']}") from None
         finally:
@@ -209,7 +207,7 @@ class Home:
             await self.ask({"type": "unsubscribe_events", "subscription": old})
         if self._buttons:
             self._buttons_id = self._n + 1
-            await self.ask({"type": "subscribe_trigger", "trigger": [{"trigger": "event", "event_type": ACTION, "event_data": {"action": b}} for b in self._buttons]})
+            await self.ask({"type": "buttons", "buttons": list(self._buttons)})
 
     def _states(self, event: dict) -> None:
         for e, s in (event.get("a") or {}).items():
@@ -235,7 +233,7 @@ class Home:
 
     # ── the first start (first.py) ──
     async def is_admin(self, user: str) -> bool:
-        return any(u["id"] == user and (u["is_owner"] or u["is_active"] and "system-admin" in u["group_ids"]) for u in await self.ask({"type": "config/auth/list"}))
+        return bool(await self.ask({"type": "administrator", "user": user}))
 
     async def recorders(self) -> list[dict]:
         """Those it knows."""
@@ -243,36 +241,33 @@ class Home:
 
     async def options(self) -> dict:
         """This app's own, as its Configuration tab has them now."""
-        if self._session is None:
-            raise HomeError("Home Assistant is away")
-        try:
-            async with self._session.get(f"{SUPERVISOR}/addons/self/info") as r:
-                return dict((await r.json())["data"]["options"])
-        except (aiohttp.ClientError, asyncio.TimeoutError, KeyError, TypeError, ValueError) as err:
-            raise HomeError(f"no answer from the Supervisor ({type(err).__name__})") from None
+        return dict((await self._own())["options"])
 
     async def keep(self, new: dict, without: tuple[str, ...] = ()) -> None:
         """These of them. The others stay, but for those in `without`."""
         options = {**{k: v for k, v in (await self.options()).items() if k not in without}, **new}
         try:
-            async with self._session.post(f"{SUPERVISOR}/addons/self/options", json={"options": options}) as r:
+            async with self._session.post(f"{DOOR}/options", json={"options": options}) as r:
                 if r.status != 200:
-                    raise HomeError(f"the Supervisor answered {r.status}")  # (its words may hold the password)
+                    raise HomeError(f"the Supervisor answered {r.status}")
         except (aiohttp.ClientError, asyncio.TimeoutError) as err:
             raise HomeError(f"no answer from the Supervisor ({type(err).__name__})") from None
 
     # ── what it does for us ──
-    async def call(self, domain: str, service: str, data: dict) -> None:
-        await self.ask({"type": "call_service", "domain": domain, "service": service, "service_data": data})
 
     async def push(self, phones: list[str], message: dict) -> None:
         """A message to these phones, all at once. One that can't be reached keeps nobody else from getting it."""
         there = [p["id"] for p in self.phones if p["id"] in phones]
-        for phone, answer in zip(there, await asyncio.gather(*(self.call("notify", p, message) for p in there), return_exceptions=True), strict=True):
+        for phone, answer in zip(there, await asyncio.gather(*(self.ask({"type": "tell", "phone": p, "message": message}) for p in there), return_exceptions=True), strict=True):
             if isinstance(answer, HomeError):
                 _LOGGER.warning("%s wasn't told: %s", phone, answer)
             elif isinstance(answer, BaseException):
                 raise answer
+
+    async def who(self, ai: str, picture: str, seconds: float) -> object:
+        """What an AI of Home Assistant's sees on one of our pictures (door.py: SHAPE)."""
+        answer = await self.ask({"type": "who", "ai": ai, "picture": picture}, seconds)
+        return ((answer or {}).get("response") or {}).get("data")
 
     def attribute(self, entity: str, name: str) -> object:
         """Of an entity that is watched; None: it has none, or isn't there."""
@@ -283,7 +278,7 @@ class Home:
         if self._session is None:
             raise HomeError("Home Assistant is away")
         try:
-            async with self._session.get(f"{SUPERVISOR}/core/api/camera_proxy/{camera}") as r:
+            async with self._session.get(f"{DOOR}/still/{camera}") as r:
                 if r.status != 200:
                     raise HomeError(f"no picture of {camera} ({r.status})")
                 return await r.read()

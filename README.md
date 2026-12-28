@@ -21,6 +21,7 @@ fork it and build on it.
   of what somebody watches live.
 - **Answer:** when somebody rings, the phones you chose are called. One tap opens the door's picture with sound and microphone.
 - **Alerts:** the phones you chose are told when a camera sees a person, a car or an animal, with a picture. A camera can be snoozed.
+  An AI that Home Assistant has can name who it is: "Amazon delivery" instead of "Person".
 - **On your own dashboards** too, as cards. And it works together with a go2rtc and with camera automations you have already.
 
 ## What it needs
@@ -32,8 +33,10 @@ fork it and build on it.
 
 ## Install
 
-1. In Home Assistant: **Settings > Apps > Install app**, the three dots, **Repositories**, add `https://github.com/momousta/nvr-timeline`.
-2. Install **NVR Timeline**. Home Assistant builds it itself, which takes a few minutes. Start it, then **Open Web UI**.
+1. [**Open this link**](https://my.home-assistant.io/redirect/supervisor_app/?app=d1fb3b45_nvr_timeline&repository_url=https%3A%2F%2Fgithub.com%2Fmomousta%2Fnvr-timeline)
+   and tap **Open link**, **Add** and **Install**. Home Assistant builds the app itself, which takes a few minutes. (By hand: **Settings > Apps >
+   Install app**, the three dots, **Repositories**, add `https://github.com/momousta/nvr-timeline`. Then **NVR Timeline** is in the list.)
+2. **Start** it, then **Open Web UI**.
 3. The page asks for the recorder's password. Often Home Assistant knows the rest. A moment later the cameras are there.
 
 **More it can do** on the page leads to the rest: messages on the phones, Ring cameras, talk. Everything else is in the
@@ -42,13 +45,19 @@ fork it and build on it.
 ## What it can see and do
 
 - It talks to the recorder, to Home Assistant and to Ring-MQTT, to your own go2rtc if you name one, and to nobody else. (A Ring camera's video comes from Ring, as in
-  Ring's own app. A message to a phone goes the way all of Home Assistant's do: through its push service, and Google's or Apple's.)
-- Its page has no port of its own. It opens inside Home Assistant, for whoever is logged in there.
-- It may use Home Assistant's API, as an administrator. It reads the lists of devices, entities and phones, listens to the cameras
-  you added and takes their pictures, sends messages to the phones you chose, and hears the Snooze button of those. For the first start
-  it also looks there for the recorder's address, and in the list of users whether whoever types the recorder's password is an
-  administrator. Nothing else. Of Home Assistant's folders it has one of its own in *Media*, for the pictures of those messages, and may
-  read one more, `media/snapshots`, for the clips of your own automations. Home Assistant's security rating for it is the highest (8).
+  Ring's own app. A message to a phone goes the way all of Home Assistant's do: through its push service, and Google's or Apple's. Once an
+  administrator chooses an AI for the names, that one gets a photo of each alert about a person or *Motion*, and of who rings. Until then none does.)
+- Its page has no port of its own. It opens inside Home Assistant, for whoever is logged in there, and with their rights, as every app's
+  page does.
+- It may use Home Assistant's API, which for an app always means: as an administrator. So only a small program of its own has that key
+  ([`door.py`](nvr_timeline/app/door.py)). The rest of the app, which reads everything that comes from outside, can't get at it. It has to
+  ask there, and that program passes on only this: the lists of devices, entities and services, and of what Home Assistant has discovered;
+  what a sensor, an event or a camera says, and a camera's picture; a message to a phone, with a title and one of this app's own texts,
+  which opens this app's page and nothing else, and its Snooze button; the question to an AI; whether a user is an administrator; and this
+  app's own options, of which only the recorder's address and login can be changed. Whatever else is asked for there is refused, so nobody can open, switch or
+  disarm anything with that key. (The app itself uses it for the cameras you added, the phones you chose and the first start.)
+- Of Home Assistant's folders it has one of its own in *Media*, for the pictures of those messages, and may read one more,
+  `media/snapshots`, for the clips of your own automations. Home Assistant's security rating for it is the highest (8).
 - It keeps pictures of all cameras, and videos of those that aren't on the recorder, on Home Assistant's disk. Everybody who can open the page sees them.
 - Its page reads the user's language and how they like times written from Home Assistant, and shows the cameras added from there,
   with their lights and sirens, what the Reolink integration there has of the recorder's, and what you name in the options (a script for the

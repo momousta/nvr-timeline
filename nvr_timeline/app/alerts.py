@@ -16,6 +16,7 @@ import time
 from typing import Callable
 
 from discover import Camera
+from door import LAST
 from events import TYPES
 from home import Home, HomeError
 from reolink import Credentials
@@ -26,9 +27,9 @@ from shots import Shots
 
 _LOGGER = logging.getLogger("nvr_timeline.alerts")
 NAMES = {"person": "Person", "car": "Car", "animal": "Animal", "motion": "Motion"}  # the more telling first
+SOMEBODY = ("person", "motion")  # who that is can be asked (names.py): a Ring camera doesn't always tell a person from other motion
 SAME_S = 40.0  # what a camera sees again within this time is the same visit
-PICTURED, MOST = 240, 320  # so many of a day's messages: up to the first an alert has its pictures (three messages), after the second there is none
-LAST = "The last alert for today: a phone takes 500 messages a day, and the rest is kept for the doorbell and your alarms."
+PICTURED, MOST = 240, 320  # so many of a day's messages: up to the first an alert has its pictures (three messages, or four), after the second there is none
 SNOOZE_S = 7200
 FIRST_S = 3.0  # what the recorder tells this soon after it was asked is what is there already
 SNOOZE = "NVR_TIMELINE_SNOOZE"
@@ -72,7 +73,7 @@ class Alerts:
 
     def public(self) -> dict:
         now = time.time()
-        return {"alerts": self.settings["alerts"], "snoozed": {cam: round(until * 1000) for cam, until in self.settings["snoozed"].items() if until > now}}
+        return {"ai": self.settings["ai"], "ai_problem": self.shots.names.problem if self.shots.names else "", "alerts": self.settings["alerts"], "snoozed": {cam: round(until * 1000) for cam, until in self.settings["snoozed"].items() if until > now}}
 
     async def snooze(self, cams: list[str], until: float) -> None:
         now = time.time()
@@ -110,7 +111,7 @@ class Alerts:
         if new and not self.snoozed(cam) and self._left():
             what = what or NAMES[new[0]]
             _LOGGER.info("%s: %s", name, what.lower())
-            self._go(self._tell(cam, f"{name} \u2013 {what}", url))
+            self._go(self._tell(cam, name, what, url, new[0] in SOMEBODY))
 
     def _left(self) -> int:
         """How many messages there are still for alerts today."""
@@ -119,7 +120,7 @@ class Alerts:
         return max(0, MOST - self._sent)
 
     # ── the message ──
-    async def _tell(self, cam: str, title: str, url: str) -> None:
+    async def _tell(self, cam: str, name: str, what: str, url: str, somebody: bool) -> None:
         at = time.time()
         page = f"/app/{self.home.slug}"
         there = f"{page}/at/{cam}/{round(at * 1000)}"
@@ -131,14 +132,14 @@ class Alerts:
             "actions": [{"action": f"{SNOOZE}:{cam}", "title": "Snooze 2 h"}, {"action": "URI", "title": "Snooze\u2026", "uri": f"{page}/alerts/{cam}"}, *siren],
         }  # fmt: skip
 
-        async def send(**more) -> None:
+        async def send(who: str = "", **more) -> None:
             self._sent += 1
-            await self.home.push(self.settings["phones"], {"title": title, "message": "" if self._sent < MOST else LAST, "data": {**data, **more}})
+            await self.home.push(self.settings["phones"], {"title": f"{name} \u2013 {who or what}", "message": "" if self._sent < MOST else LAST, "data": {**data, **more}})
 
         pictured = self._sent < PICTURED
         await send()
-        if url and pictured:
-            await self.shots.follow(title, url, camera.rotate if camera else 0, send)
+        if url and pictured and self.settings["phones"]:
+            await self.shots.follow(name, url, camera.rotate if camera else 0, send, (cam, at, camera) if somebody else None)
         with contextlib.suppress(OSError):  # (no room on the disk: it was told all the same)
             await self.settings.put(sent=[self._day, self._sent])  # a restart doesn't begin anew
 

@@ -15,6 +15,7 @@ import asyncio
 import json
 import logging
 import re
+import secrets
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -31,6 +32,7 @@ STREAMS = ("sub", "main")
 USUAL = {"http": 80, "https": 443}
 LOGIN_RSP_CODES = {-6, -12}  # "please login first", "invalid token"
 MAX_SESSIONS = -5
+PHOTO_S = 8.0
 LOGIN_WAIT_S = 0.6  # a recorder refuses even a login it has just given now and then: it needs a moment
 BUSY_RSP_CODES = {-17}  # "rcv failed": it answers one Search at a time
 # A day's list of recordings is searched again after this. A moment it doesn't cover (a newer file) is searched for
@@ -349,6 +351,28 @@ class NvrClient:
             err = r.get("error") or {}
             out.append((r.get("value") or {}) if r.get("code") == 0 else NvrError(f"{cmd}: {err.get('detail', 'no answer')}", err.get("rspCode")))
         return out
+
+    async def photo(self, channel: int) -> bytes:
+        """What a camera shows now, as sharp as it gets: a JPEG."""
+        assert self._session is not None
+        for _ in (1, 2):
+            token = await self._token_value()
+            url = f"{self._base()}?cmd=Snap&channel={channel}&rs={secrets.token_hex(4)}&token={token}"
+            try:
+                async with self._session.get(url, timeout=aiohttp.ClientTimeout(total=PHOTO_S)) as r:
+                    body = await r.read()
+            except (aiohttp.ClientError, asyncio.TimeoutError) as err:  # (its own words would name the address, with the session token)
+                raise NvrError(f"Snap: {type(err).__name__}") from None
+            if body.startswith(b"\xff\xd8"):
+                return body
+            try:
+                code = json.loads(body)[0]["error"]["rspCode"]
+            except (ValueError, LookupError, TypeError):
+                code = None
+            if code not in LOGIN_RSP_CODES:
+                break
+            self._drop_token(token)
+        raise NvrError("Snap: no picture")
 
     async def logout(self) -> None:
         token, self._token = self._token, None

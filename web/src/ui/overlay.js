@@ -1,7 +1,7 @@
 /**
  * One camera, over the page with all of them, or over whatever page of a dashboard is open.
  *
- *   open("ch0", { t, event, live, answer, test, ask })
+ *   open("ch0", { t, event, live, answer, test, ask, moment })
  *   openLink("/dashboard/front-right?t=...")     (link.js: the links of the user's own messages)
  *   close()
  *
@@ -25,7 +25,7 @@ const KEPT = "hc-open";
 const BACK_MS = 300;
 
 export class HcOverlay extends LitElement {
-  static properties = { camera: { state: true }, hass: { state: true }, event: { state: true }, answer: { state: true }, test: { state: true } };
+  static properties = { camera: { state: true }, hass: { state: true }, event: { state: true }, answer: { state: true }, test: { state: true }, moment: { state: true } };
 
   static styles = css`
     :host { position: fixed; inset: 0; z-index: 2147480000; background: #0f1114; display: block; }
@@ -115,7 +115,7 @@ export class HcOverlay extends LitElement {
   render() {
     if (!this.hass) return nothing;
     return html`<div class="wrap" role="dialog" aria-modal="true" aria-label="Camera" @click=${{ handleEvent: (e) => this._calm(e), capture: true }}>
-      <hc-camera .hass=${this.hass} .house=${house()} .head=${playhead()} .camera=${this.camera} .first=${this.event || null} .answer=${!!this.answer} .test=${!!this.test}
+      <hc-camera .hass=${this.hass} .house=${house()} .head=${playhead()} .camera=${this.camera} .first=${this.event || null} .answer=${!!this.answer} .test=${!!this.test} .moment=${this.moment || null}
         @hc-close=${() => this.close()} @hc-camera=${(e) => { this.camera = e.detail.id; this.event = null; }}></hc-camera>
     </div>`;
   }
@@ -142,8 +142,8 @@ let opening = 0;
 export const covered = new Signal();
 
 /** Open a camera over the page. `t`: ms, `live`: now, or neither for the moment the page is at. `answer`: somebody rang there (`test`: only as a try). `ask`: "siren", to
- * begin with that question. `link`: what a link says (core/link.js), instead of all that. */
-export async function open(id, { t, event, live = false, answer = false, test = false, ask = "", link } = {}) {
+ * begin with that question. `moment`: a button for the moment on the screen (camera.js). `link`: what a link says (core/link.js), instead of all that. */
+export async function open(id, { t, event, live = false, answer = false, test = false, ask = "", moment = null, link } = {}) {
   const h = house();
   const leave = h.use();
   opening++;
@@ -165,6 +165,7 @@ export async function open(id, { t, event, live = false, answer = false, test = 
     el.event = event || null;
     el.answer = answer;
     el.test = test;
+    el.moment = moment;
     if (!current) {
       current = el;
       document.body.appendChild(el);

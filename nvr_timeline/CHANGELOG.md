@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.0 (2026-12-28)
+
+- **Names from an AI** for this app's own alerts and for who rings: "Amazon delivery" instead of "Person", on the phone and in the list. Off
+  until an administrator chooses one of Home Assistant's AIs (the bell, *Set up*). It then gets a photo of each alert about a person or *Motion*, and of who rings.
+- **The key to Home Assistant** is out of reach now for the part of the app that reads what comes from outside. A small program of its own
+  has it and lets a few things through. None of them can open, switch or disarm anything. What those are is in the documentation.
+- Home Assistant's newer way for apps to ask (a socket instead of the network) is used where it is there.
+- **On your own dashboards:** a button of your own for the moment on the screen (`homeCameras.moment`).
+- While the recorder isn't connected yet, its form keeps up on a page that shows other cameras already.
+
 ## 0.8.0 (2026-12-27)
 
 For a house that has more already. Who doesn't use it only notices the first three points.

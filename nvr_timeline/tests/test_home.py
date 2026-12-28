@@ -13,6 +13,7 @@ from fake_home import DOOR, PICTURE, FakeHome
 from videos import film
 
 import bell as bell_module
+import door as door_module
 import home as home_module
 from home import Home
 from events import Events
@@ -32,9 +33,12 @@ async def until(what, seconds: float = 3.0) -> None:
 
 @contextlib.asynccontextmanager
 async def connected(monkeypatch, tmp_path, fake: FakeHome, **chosen):
+    """The app with a made-up Home Assistant, which it reaches as everywhere: through door.py."""
     async with TestServer(fake.app) as server:
-        monkeypatch.setattr(home_module, "SUPERVISOR", str(server.make_url("")).rstrip("/"))
-        monkeypatch.setattr(home_module, "TOKEN", "t")
+        monkeypatch.setattr(door_module, "SUPERVISOR", str(server.make_url("")).rstrip("/"))
+        monkeypatch.setattr(door_module, "KEY", "t")
+        door = door_module.Door()
+        monkeypatch.setattr(home_module, "DOOR", await door.open())
         monkeypatch.setattr(home_module, "AGAIN_S", (0.05,))
         monkeypatch.setattr(home_module, "SETTLE_S", 0.01)
         home, settings = Home(), Settings(tmp_path / "settings.json")
@@ -48,6 +52,7 @@ async def connected(monkeypatch, tmp_path, fake: FakeHome, **chosen):
         finally:
             await others.close()
             await home.close()
+            await door.close()
 
 
 def test_a_ring_camera_is_found_in_both_integrations(monkeypatch, tmp_path):

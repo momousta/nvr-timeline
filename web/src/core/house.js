@@ -18,6 +18,8 @@ const DAY = 86400;
 const VIDEO_MS = 3700e3; // no video of a camera without a recorder is longer (views.py)
 const EARLY_MS = 1500; // just before it begins it is meant too
 
+const ABLE = { moment: true }; // what this version's view can do (a page beside it may ask: homeCameras.house().can.moment)
+
 export class House {
   constructor({ base = BASE, fetchFn } = {}) {
     this.base = base;
@@ -30,7 +32,7 @@ export class House {
     this.live = null;
     this.problem = "";
     this.setup = null; // the first start: { may, address, username, found }, while the app has no recorder it can use
-    this.can = { track: true, play: true, events: true }; // what this add-on offers: pictures, recordings, what happened
+    this.can = { ...ABLE, track: true, play: true, events: true }; // what this add-on offers: pictures, recordings, what happened
     this.others = []; // the cameras of Home Assistant's chosen to be here too (more.js): their entities
     this.kept = {}; // what the app keeps of them: entity -> { cells, motion: does a movement make a video? (null: it can't) }
     this.bells = []; // those of them where somebody can ring
@@ -38,6 +40,7 @@ export class House {
     this.phones = []; // { id, name, on }: the phones that can be told
     this.alerts = {}; // camera -> what of it they are told: types (kinds.js)
     this.snoozed = {}; // camera -> until when they aren't (ms)
+    this.ai = { id: "", problem: "" }; // which AI of Home Assistant's names who is seen, and why it couldn't the last time
     this.alone = false; // on the app's own page, not on a dashboard
     this._ours = []; // the recorder's, and those of the user's own go2rtc
     this.recorded = []; // the ones that show and have a past here
@@ -84,7 +87,7 @@ export class House {
       if (!this.cameras.length) await this._loadCameras();
       const live = await this._json(`live.json?_=${Date.now()}`);
       if (run !== this._poll) return;
-      if (live.cameras !== this._rev) await this._loadCameras(); // one more, or another name
+      if (live.cameras !== this._rev || this.setup) await this._loadCameras(); // one more, or another name; or the recorder is still being connected
       else if (this.others.length) await this._join();
       this.live = live;
       this.frames.setDay(live.day, live.coverage);
@@ -109,7 +112,7 @@ export class House {
     this.setup = d.setup || null;
     if (!d.cameras.length) throw Object.assign(new Error(d.problem), { told: d.problem });
     this._rev = d.rev;
-    this.can = d.can;
+    this.can = { ...ABLE, ...d.can };
     hidden.clear();
     for (const type of d.hidden || []) hidden.add(type);
     this.others = d.others || [];
@@ -119,6 +122,7 @@ export class House {
     this.phones = d.phones || [];
     this.alerts = d.alerts || {};
     this.snoozed = d.snoozed || {};
+    this.ai = { id: d.ai || "", problem: d.ai_problem || "" };
     script.id = d.siren_script || "";
     quiet.clear();
     if (d.clips) for (const type of ["light", "motion"]) quiet.add(type);

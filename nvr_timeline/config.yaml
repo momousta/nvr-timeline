@@ -1,5 +1,5 @@
 name: NVR Timeline
-version: "0.8.0"
+version: "0.9.0"
 slug: nvr_timeline
 url: https://github.com/momousta/nvr-timeline
 stage: experimental
@@ -19,7 +19,7 @@ panel_icon: mdi:cctv
 panel_title: Cameras
 panel_admin: false
 # To listen to the cameras chosen on the page (who rings, what moves, their pictures), and to call the phones chosen there; at the first
-# start, for the recorder's address and to let only an administrator type its login (app/home.py).
+# start, for the recorder's address and to let only an administrator type its login. Only app/door.py has the key, and names what goes on.
 homeassistant_api: true
 # A message's picture has to be where a phone can fetch it: this app has one folder there, media/nvr_timeline (apparmor.txt), and
 # deletes each after a day. `clips`: it also reads media/snapshots.

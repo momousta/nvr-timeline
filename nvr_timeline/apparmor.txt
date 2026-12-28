@@ -1,6 +1,9 @@
 #include <tunables/global>
 
-# What this add-on may touch. Whatever isn't named here is refused, also to somebody who broke into it.
+# What this app may touch. Whatever isn't named here is refused, also to somebody who broke into it.
+#
+# It is two programs. The first (app/door.py) has the way to Home Assistant, and none of the files. It starts the second, the app itself,
+# which has the files, and the way to Home Assistant only through the first.
 profile nvr_timeline flags=(attach_disconnected,mediate_deleted) {
   #include <abstractions/base>
 
@@ -8,31 +11,62 @@ profile nvr_timeline flags=(attach_disconnected,mediate_deleted) {
   network inet6 stream,
   network inet dgram,
   network inet6 dgram,
-  network netlink raw,
   network unix stream,
+  signal (send) set=(term, kill) peer=*nvr_timeline//app,
 
-  # Its program with go2rtc, and a shell for a look inside (held by the same rules).
   / r,
   /app/{,**} r,
-  /usr/** mrix,
-  /lib/** mrix,
-  /bin/** mrix,
-  /sbin/** mrix,
+  /usr/** mr,
+  /lib/** mr,
+  /bin/** mr,
   /etc/{,**} r,
-  /tmp/{,**} rwk,
-  @{PROC}/{,**} r,
-  /sys/{,**} r,
+  /run/supervisor/api/ r,
+  /run/supervisor/api/supervisor.sock rw,
 
-  # Its options, what was chosen on its page, and the pictures of the time track.
-  /data/options.json r,
-  /data/ r,
-  /data/settings.json rw,
-  /data/.settings.json.*.tmp rw,
-  /data/timeline/{,**} rwk,
+  # Whatever it starts is held by the second one's rules.
+  /usr/local/bin/** cx -> app,
+  /usr/bin/** cx -> app,
+  /bin/** cx -> app,
 
-  # Of Home Assistant's folders only these: the pictures of its messages to the phones, and, only to read them, what the user's own
-  # automations save (app/files.py).
-  /media/nvr_timeline/{,**} rwk,
-  /media/snapshots/ r,
-  /media/snapshots/** r,
+  profile app flags=(attach_disconnected,mediate_deleted) {
+    #include <abstractions/base>
+
+    network inet stream,
+    network inet6 stream,
+    network inet dgram,
+    network inet6 dgram,
+    network netlink raw,
+    network unix stream,
+    signal (receive) set=(term, kill) peer=*nvr_timeline,
+    signal (send, receive) set=(term, kill) peer=*nvr_timeline//app,
+
+    # Its program with go2rtc, and a shell for a look inside.
+    / r,
+    /app/{,**} r,
+    /usr/** mrix,
+    /lib/** mrix,
+    /bin/** mrix,
+    /sbin/** mrix,
+    /etc/{,**} r,
+    /tmp/{,**} rwk,
+    @{PROC}/{,**} r,
+    /sys/{,**} r,
+
+    # Not the key. (Nor the Supervisor's socket, where none is needed: this rule doesn't keep anybody from calling there, app/sealed.py does.)
+    deny @{PROC}/[0-9]*/{environ,mem} rw,
+    deny /run/supervisor/{,**} rw,
+
+    # Its options, what was chosen on its page, and the pictures of the time track.
+    /data/options.json r,
+    /data/ r,
+    /data/settings.json rw,
+    /data/.settings.json.*.tmp rw,
+    /data/timeline/{,**} rwk,
+
+    # Of Home Assistant's folders only these: the pictures of its messages to the phones, and, only to read them, what the user's own
+    # automations save (app/files.py).
+    /media/nvr_timeline/{,**} rwk,
+    /media/snapshots/ r,
+    /media/snapshots/** r,
+  }
 }
