@@ -153,6 +153,7 @@ class ReplayJob:
         self.bytes_received = 0
         self.held_bytes = 0
         self.seeks = 0
+        self.sent = 0  # parts of it a player has fetched
         self._ticket = 0  # bumped by every request; only the newest may move the NVR
         self._session_at = 0
         self._anchor: tuple[int, int] | None = None  # (recording clock us, file time us)
@@ -593,6 +594,7 @@ class ReplayJob:
                 video.append(VideoSample(dts, max(1, nxt - dts), key, data))
             audio.extend(AudioSample(t, d) for t, d in g.audio)
         audio.sort(key=lambda a: a.t)
+        self.sent += 1
         return self.muxer.fragment(sequence, video, audio)
 
     async def init_segment(self, timeout: float = 15.0) -> bytes:
@@ -626,5 +628,5 @@ class ReplayJob:
         if self.state != "error":
             self.state = "cancelled"
         if why:
-            _LOGGER.info("Closed the NVR replay of %s: %s", self.name, why)
+            _LOGGER.info("Closed the NVR replay of %s after %d parts: %s", self.name, self.sent, why)
         await self.notify()

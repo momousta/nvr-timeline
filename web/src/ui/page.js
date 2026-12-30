@@ -9,6 +9,7 @@ import { LitElement, css, html, nothing } from "lit";
 import { mdiAlarmLight, mdiBellSleep, mdiFlashlight, mdiHistory, mdiLightbulbGroup } from "@mdi/js";
 
 import { host } from "../core/ha.js";
+import { under } from "../core/glow.js";
 import { house } from "../core/house.js";
 import { cleanUrl, parseLink } from "../core/link.js";
 import { script, silence, sirenOn, soundSiren } from "../core/siren.js";
@@ -27,6 +28,8 @@ import "./track.js";
 
 const SPEEDS = [60, 300, 900]; // seconds of time per second
 const PAGE = 24;
+const GLOW_PX = 5; // an event is under the line when it is so close to it on the track
+
 const SIRENS_S = 60;
 
 export class HomeCameras extends LitElement {
@@ -38,6 +41,9 @@ export class HomeCameras extends LitElement {
     .grid { position: relative; margin: 0 auto 6px; }
     .tile { position: absolute; overflow: hidden; border-radius: 12px; background: #0b0c0e; text-align: left; }
     .tile hc-stage { position: absolute; inset: 0; }
+    /* Something was seen there at this moment. Painted once; while the track moves it only fades. */
+    .tile .glow { position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: 0; transition: opacity .45s; box-shadow: inset 0 0 0 3px, inset 0 0 20px 3px; }
+    .tile .glow.on { opacity: 1; transition: none; }
     .tile .name { position: absolute; left: 0; right: 0; bottom: 0; padding: 16px 9px 6px; font-weight: 600; font-size: 13px; line-height: 1.15; background: linear-gradient(transparent, rgba(0,0,0,.66)); pointer-events: none; }
     .tile .marks { position: absolute; left: 6px; top: 6px; display: flex; gap: 5px; }
     .tile .marks button { width: 30px; height: 30px; border-radius: 50%; background: var(--on); color: #101214; display: grid; place-items: center; }
@@ -115,6 +121,8 @@ export class HomeCameras extends LitElement {
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    cancelAnimationFrame(this._glowing);
+    this._glowing = 0;
     this._subs.forEach((off) => off());
     this._leave();
     clearInterval(this._second);
@@ -157,6 +165,27 @@ export class HomeCameras extends LitElement {
       this.requestUpdate();
     }
     this._write();
+    this._glow();
+  }
+
+  /** The cameras that saw what lies under the track's line glow in its colour. Once per frame at most, and only what changes is touched. */
+  _glow() {
+    this._glowing ||= requestAnimationFrame(() => {
+      this._glowing = 0;
+      const t = this.head.now();
+      const track = this.head.live ? null : this.renderRoot.querySelector("hc-track");
+      const pad = track?.w ? Math.max(1500, (GLOW_PX * track.span) / track.w) : 0;
+      this.renderRoot.querySelectorAll(".glow").forEach((el, i) => {
+        const cam = this.house.cameras[i]?.id;
+        let is = this._under.get(cam);
+        if (pad && cam && (is?.pad !== pad || t < is.from || t >= is.to)) this._under.set(cam, (is = { ...under(this.house, cam, t, pad, pressed), pad }));
+        const color = pad && cam ? is.color : "";
+        if (el.is === color) return;
+        el.is = color;
+        if (color) el.style.color = color;
+        el.classList.toggle("on", !!color);
+      });
+    });
   }
 
   _write() {
@@ -165,6 +194,8 @@ export class HomeCameras extends LitElement {
 
   updated() {
     this._write();
+    this._under = new Map(); // the events, the cameras or the filter may be others now
+    this._glow();
   }
 
   goLive() {
@@ -271,6 +302,7 @@ export class HomeCameras extends LitElement {
       <div class="grid" style="width:${at.width.toFixed(2)}px;height:${at.height.toFixed(2)}px">${h.cameras.map((c) => html`
         <div class="tile" style=${box(at.boxes.get(c.id))} role="button" tabindex="0" aria-label=${c.name} @click=${() => this._show(c.id)} @keydown=${(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), this._show(c.id))}>
           <hc-stage cover .hass=${hass} .house=${h} .head=${this.head} .camera=${c} .asleep=${asleep}></hc-stage>
+          <i class="glow"></i>
           <span class="name">${c.name}</span>
           ${this._marks(c)}
         </div>`)}</div>

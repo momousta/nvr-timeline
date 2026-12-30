@@ -10,6 +10,7 @@
  * begins whether it is a call's or the media's, and a silent one would have begun, as the media's, before the talk.
  */
 import { sleep, wsUrl } from "./ha.js";
+import { start } from "./unlock.js";
 
 export const RTC = { bundlePolicy: "max-bundle", iceServers: [{ urls: ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"] }] };
 const CODECS = ["avc1.640029", "avc1.64002A", "avc1.640033", "hvc1.1.6.L153.B0", "mp4a.40.2", "mp4a.40.5", "flac", "opus"];
@@ -350,15 +351,9 @@ export class Live {
 
   /** Plays; when the browser refuses sound without a tap, plays muted and says so (`blocked`). */
   _play() {
-    const v = this.video;
     this.blocked = false;
-    v.play().catch((e) => {
-      if (e?.name !== "NotAllowedError" || v.muted) return;
-      v.muted = true;
-      this.blocked = true;
-      v.play().catch(() => {});
-      this.onState(this.state);
-    });
+    const told = () => this.onState(this.state);
+    start(this.video, { muted: () => ((this.blocked = true), told()), refused: told });
   }
 
   _playing() {

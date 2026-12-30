@@ -47,6 +47,9 @@ export function describe(kind) {
   return d;
 }
 
+/** Of several events at one moment, the one with the lowest number tells most. */
+export const RANK = { visitor: 0, person: 1, car: 2, door: 3, animal: 4, live: 5, light: 6, motion: 7 };
+
 /** Types nobody here wants to see: chosen on the page (parts.js), kept by the add-on for every device. */
 export const hidden = new Set();
 /** Types that come many times a day: only after their button is pressed. */

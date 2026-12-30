@@ -19,6 +19,7 @@ import { describe } from "../core/kinds.js";
 import { Live } from "../core/live.js";
 import { OtherLive } from "../core/live-other.js";
 import { Recording } from "../core/record.js";
+import { unlock, views } from "../core/unlock.js";
 import { clock, day } from "../util/time.js";
 import { unturn } from "../util/landscape.ts";
 import { icon } from "./icon.js";
@@ -97,6 +98,7 @@ export class HcStage extends LitElement {
 
   connectedCallback() {
     super.connectedCallback();
+    views.add(this);
     this._size = new ResizeObserver(() => this._resize());
     this._size.observe(this);
     this._inView = new IntersectionObserver((e) => {
@@ -113,8 +115,14 @@ export class HcStage extends LitElement {
     if (this.hasUpdated) this._sync();
   }
 
+  /** Often the tap that opened this view is still on: its videos may start by themselves then. */
+  firstUpdated() {
+    unlock(this.renderRoot.querySelectorAll("video"));
+  }
+
   disconnectedCallback() {
     super.disconnectedCallback();
+    views.delete(this);
     this._size.disconnect();
     this._inView.disconnect();
     document.removeEventListener("visibilitychange", this._onVisible);
@@ -178,12 +186,20 @@ export class HcStage extends LitElement {
     return (this.live ||= new Kind(this.renderRoot.querySelector("video.live"), {
       onState: (s) => {
         this._live = s;
+        this._ask();
         if (this.camera.film && !this.camera.other && (s === "playing" || s === "idle")) this.house.soon(); // its recording began, or is saved
         this._patience();
         this.redraw();
         this._tell();
       },
     }));
+  }
+
+  /** The phone lets nothing start without a tap (core/unlock.js). */
+  _ask() {
+    const live = this.head?.live;
+    const waits = live ? !["idle", "playing"].includes(this._live) : this._rec === "paused";
+    this._set("_tapToPlay", waits && !!this.renderRoot.querySelector(live ? "video.live" : "video.rec")?.refused);
   }
 
   /** Open or close the live stream for the moment on the playhead. */
@@ -251,6 +267,7 @@ export class HcStage extends LitElement {
     this._players ||= new Map();
     if (!this._players.has(Kind)) this._players.set(Kind, new Kind(this.renderRoot.querySelector("video.rec"), () => {
       this._rec = this.rec.state;
+      this._ask();
       this.redraw();
       this._tell();
     }, (cam, t) => this.house.videoAt(cam, t)));
@@ -597,9 +614,10 @@ export class HcStage extends LitElement {
     const live = this.head?.live && this._live === "playing";
     const rec = !this.head?.live && (!this.head?.moving || this._onFrame) && !!this.rec?.status && (this._rec === "playing" || this._rec === "paused");
     const err = !this.big ? ""
+      : this._tapToPlay ? "Tap to play. This phone is saving power: it starts no video by itself."
       : this.head?.live ? (this._lost ? this.live?.problem || "The camera isn't answering. Still trying…" : "")
       : this._rec === "error" ? this.rec.error.message : "";
-    const note = !this.big && this._lost && this.head?.live ? ["No live video", this._note].filter(Boolean).join(" \u00b7 ") : this._note;
+    const note = !this.big && this._lost && this.head?.live ? [this._tapToPlay ? "Tap for live" : "No live video", this._note].filter(Boolean).join(" \u00b7 ") : this._note;
     const seen = this.head?.live ? Object.entries(c.detect || {}).filter(([k, id]) => k !== "motion" && this.hass?.states[id]?.state === "on") : [];
     return html`
       <div class="media r${c.rotate || 0} ${z.s > 1 ? "zoomed" : ""}" style=${z.s > 1 ? `transform:translate(${z.x}px,${z.y}px) scale(${z.s})` : ""}>
@@ -610,7 +628,7 @@ export class HcStage extends LitElement {
       </div>
       ${this._none && !rec ? html`<div class="none">${err || this._none}</div>` : nothing}
       ${note && !rec && !live ? html`<div class="note">${note}</div>` : nothing}
-      ${err && !this._none ? html`<div class="err">${err}</div>` : nothing}
+      ${err && (rec || !this._none) ? html`<div class="err">${err}</div>` : nothing}
       ${seen.length ? html`<div class="seen">${seen.map(([k]) => {
         const d = describe(k);
         return html`<span style="background:${d.color}">${icon(d.icon)}</span>`;

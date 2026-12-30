@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.1 (2026-12-30)
+
+- **An iPhone in Low Power Mode plays recordings.** They stood still there, without a word: in that mode a video may only start in the very moment
+  of a tap, and ours start a little later, when the recorder has answered. Now the tap that opens something counts for what follows. Where the
+  phone still refuses (opened from a message), the page says so, and one tap starts it.
+- **Cameras glow** while you slide the time track, each in the colour of what it saw at that moment.
+
 ## 0.9.0 (2026-12-28)
 
 - **Names from an AI** for this app's own alerts and for who rings: "Amazon delivery" instead of "Person", on the phone and in the list. Off

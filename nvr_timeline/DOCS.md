@@ -248,7 +248,7 @@ name, from Home Assistant or another app: `http://d1fb3b45-nvr-timeline:8099`. N
 - **The load on the recorder:** one connection per camera, always, for the pictures and everybody who watches Low; one more for
   each camera somebody watches in High, and one for the alerts. A recorder carries only so many: the one this was made with restarts at about 28.
 - **The load on Home Assistant:** on a small PC 5 to 25% of one core, and about 350 MB of memory. On a Raspberry Pi: not known yet.
-- **An iPhone** needs iOS 17.1 or newer.
+- **An iPhone** needs iOS 17.1 or newer. In Low Power Mode it may want one more tap before a video plays; the page says so.
 
 ## What it was tried with
 

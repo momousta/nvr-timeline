@@ -12,7 +12,7 @@ import { LitElement, css, html } from "lit";
 
 import { clamp } from "../core/ha.js";
 import { drawCut } from "../core/frames.js";
-import { describe, hidden, passes, quiet } from "../core/kinds.js";
+import { RANK, describe, hidden, passes, quiet } from "../core/kinds.js";
 import { addDays, clockS, day, startOfDay, tick } from "../util/time.js";
 import { unturn } from "../util/landscape.ts";
 
@@ -453,7 +453,6 @@ export class HcTrack extends LitElement {
     }
     shown.sort((a, b) => a.x - b.x);
     // Badges that would lie on each other become one, with the more telling icon.
-    const RANK = { visitor: 0, person: 1, car: 2, door: 3, animal: 4, live: 5, light: 6, motion: 7 };
     for (const s of shown) {
       const last = hits[hits.length - 1];
       if (last && s.x - last.x < BADGE * 0.9) {

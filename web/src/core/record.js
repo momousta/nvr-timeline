@@ -5,10 +5,13 @@
  * decodes it.
  */
 import { nvrBase, request, sleep } from "./ha.js";
+import { justUnlocked, start } from "./unlock.js";
 import { HLS_JS_PATH, NvrError, clockAt, codecSupported, messageOf, newClientId, nextFileTime, playbackMode } from "./nvr-api.ts";
 
 const POLL_MS = 150;
 const KEEPALIVE_MS = 15_000;
+const LOOK_MS = 2000;
+const STUCK_LOOKS = 3; // so often in a row it hasn't moved
 const LIVE_EDGE_MS = 20_000; // the recorder has nothing newer than this
 const AWAY = "The app isn't answering. Is it running?";
 let hlsLoading = null;
@@ -97,7 +100,7 @@ export class Recording {
       this.target = ms;
       if (!this._loaded(ms)) this._set("starting"); // the old place's picture is not this moment's
       this.video.currentTime = (ms - st.file_start_ms) / 1000;
-      this.video.play().catch(() => {});
+      this._play();
       return;
     }
     this.camera = camera;
@@ -132,7 +135,8 @@ export class Recording {
 
   toggle() {
     this._held = false;
-    if (this.video.paused) this.video.play().catch(() => {});
+    if (justUnlocked(this.video)) return;
+    if (this.video.paused) this._play();
     else this.video.pause();
   }
 
@@ -187,9 +191,9 @@ export class Recording {
       this.status = st;
       v.src = url;
       v.addEventListener("loadedmetadata", () => {
-        if (Math.abs(v.currentTime - target) > 0.75) v.currentTime = target;
-        this._play();
+        if (alive() && Math.abs(v.currentTime - target) > 0.75) v.currentTime = target;
       }, { once: true });
+      this._play(); // at once: a phone that wants a tap may not even begin to load without one
     } else if (mode === "hlsjs") {
       const Hls = await loadHls(base);
       if (!alive()) return;
@@ -212,9 +216,26 @@ export class Recording {
       hls.loadSource(url);
       hls.attachMedia(v);
     } else throw new NvrError("browser", "This browser can't play the recordings.");
+    this._at = undefined;
+    this._still = 0;
+    this._watch = setInterval(() => this._look(), LOOK_MS);
     this._alive = setInterval(() => {
       nvrCall(this.hass, `api/status/${st.name}?c=${client}`).then((s) => alive() && (this.status = { ...this.status, ...s })).catch(() => {});
     }, KEEPALIVE_MS);
+  }
+
+  /** It says it plays, has what it needs, and stands still (an iPhone after a start it had refused): begin anew, once. */
+  _look() {
+    const v = this.video;
+    if (v.currentTime !== this._at) {
+      this._still = 0;
+      if (this._at !== undefined) this._again = false;
+      this._at = v.currentTime;
+    } else if (v.paused || v.ended || v.readyState < 3 || document.hidden) this._still = 0;
+    else if (++this._still >= STUCK_LOOKS && !this._again) {
+      this._again = true;
+      this._start(this.target);
+    }
   }
 
   _codecs(st, mode) {
@@ -225,14 +246,7 @@ export class Recording {
 
   _play() {
     if (this._held) return;
-    const v = this.video;
-    v.play().catch((e) => {
-      if (e?.name === "NotAllowedError" && !v.muted) {
-        v.muted = true;
-        v.play().catch(() => {});
-        this.onChange();
-      } else if (e?.name === "NotAllowedError") this._set("paused");
-    });
+    start(this.video, { muted: () => this.onChange(), refused: () => (this.state === "paused" ? this.onChange() : this._set("paused")), again: () => this._start(this.target) });
   }
 
   _stopRemote(name, client) {
@@ -241,6 +255,7 @@ export class Recording {
 
   _teardown() {
     clearInterval(this._alive);
+    clearInterval(this._watch);
     this._hls?.destroy();
     this._hls = null;
     this._recovered = false;

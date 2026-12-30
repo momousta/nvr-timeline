@@ -1,0 +1,64 @@
+name: iPhone
+
+# A recording has to play in an iPhone's browser too (nvr_timeline/tests/iphone.py). Apple's simulator, about 10 minutes.
+on:
+  workflow_dispatch:
+  push:
+    branches: [iphone]
+
+permissions:
+  contents: read
+
+jobs:
+  plays:
+    name: Recordings play
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [macos-15, macos-15-intel, macos-26] # (whichever has a free one)
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install -q -r nvr_timeline/requirements.txt
+      - name: Start the app and an iPhone
+        run: |
+          git show origin/main:nvr_timeline/app/static/view.js > old-view.js
+          python -u nvr_timeline/tests/iphone.py > log.txt 2>&1 &
+          mkdir App.app && xcrun --sdk iphonesimulator swiftc -parse-as-library -target "$(uname -m)-apple-ios17.0-simulator" -o App.app/App nvr_timeline/tests/iphone.swift
+          printf '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>test.page</string><key>CFBundleExecutable</key><string>App</string><key>CFBundleName</key><string>App</string><key>CFBundleShortVersionString</key><string>1</string><key>CFBundleVersion</key><string>1</string><key>UILaunchScreen</key><dict/><key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/></dict></dict></plist>' > App.app/Info.plist
+          ID=$(xcrun simctl list devices available | grep -E "iPhone" | tail -1 | grep -oE "[0-9A-F-]{36}")
+          xcrun simctl boot "$ID" && xcrun simctl bootstatus "$ID" > /dev/null
+          for i in $(seq 60); do curl -s -o /dev/null http://127.0.0.1:8099/iphone && break; sleep 1; done
+          xcrun simctl openurl "$ID" "http://127.0.0.1:8099/iphone?how=warmup" || true
+          xcrun simctl install "$ID" App.app; sleep 20; echo "ID=$ID" >> "$GITHUB_ENV"
+      - name: Play
+        run: |
+          set +e # (a simulator that has just woken up is slow to answer)
+          for q in how=page "how=page&q=main"; do xcrun simctl openurl "$ID" "http://127.0.0.1:8099/iphone?$q"; sleep 28; done
+          app() { xcrun simctl launch "$ID" test.page "http://127.0.0.1:8099/ha?how=app&$1" "$2" > /dev/null; sleep "$3"; xcrun simctl io "$ID" screenshot "shot-$(echo "$1" | tr -c 'a-z0-9\n' -).png" > /dev/null 2>&1; sleep "$4"; xcrun simctl terminate "$ID" test.page; sleep 2; }
+          app "view=new&warm=up" open 24 1
+          # Low Power Mode, as the phone's own processes hear of it.
+          xcrun simctl spawn "$ID" notifyutil -w com.apple.system.lowpowermode > /dev/null &
+          sleep 1; xcrun simctl spawn "$ID" notifyutil -s com.apple.system.lowpowermode 1 -p com.apple.system.lowpowermode
+          app "view=old" open,picture,High 24 30
+          app "view=new&link=2" look,bare,look 24 30
+          app "view=new" open,High 24 16
+          app "view=new&link=1" look,picture,High 24 30
+          app "view=old&link=1" look,picture,High 24 30
+      - name: What happened
+        if: always()
+        run: cat log.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: iphone-${{ matrix.machine }}
+          path: |
+            log.txt
+            shot-*.png

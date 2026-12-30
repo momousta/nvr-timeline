@@ -3,6 +3,7 @@
  * from there. Where there is none it stays idle, and the picture of that moment shows. To the view it is a Recording (record.js).
  */
 import { eventVideo } from "./house.js";
+import { justUnlocked, start } from "./unlock.js";
 
 export class Film {
   /** `find(camera, ms)`: the event whose video shows that moment. */
@@ -36,6 +37,7 @@ export class Film {
   play(_hass, camera, ms) {
     const e = this.find(camera.id, ms);
     if (!e) return this.stop();
+    this.camera = camera;
     this.target = ms;
     if (this.event?.id === e.id && this.video.readyState) this._seek();
     else {
@@ -44,11 +46,17 @@ export class Film {
       this._set("starting");
       this.video.src = eventVideo(e);
     }
-    this.video.play().catch((err) => {
-      if (err.name !== "NotAllowedError") return;
-      this.video.muted = true;
-      this.video.play().catch(() => this._set("paused"));
-    });
+    this._play();
+  }
+
+  _play() {
+    start(this.video, { refused: () => (this.state === "paused" ? this.onChange() : this._set("paused")), again: () => this._anew() });
+  }
+
+  _anew() {
+    const { camera, target } = this;
+    this.stop();
+    this.play(null, camera, target);
   }
 
   _seek() {
@@ -60,7 +68,8 @@ export class Film {
   }
 
   toggle() {
-    if (this.video.paused) this.video.play().catch(() => {});
+    if (justUnlocked(this.video)) return;
+    if (this.video.paused) this._play();
     else this.video.pause();
   }
 
