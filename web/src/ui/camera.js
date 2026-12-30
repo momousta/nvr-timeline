@@ -22,6 +22,7 @@ import { tellable } from "../core/snooze.js";
 import { Talk } from "../core/talk.js";
 import { Watch } from "../core/watch.js";
 import { TurnWatcher, portraitScreen } from "../util/landscape.ts";
+import { safe, turned } from "../util/safe.js";
 import { canOpenReolink, reolinkLink, reolinkUid } from "../util/reolink-app.ts";
 import { clockS, span } from "../util/time.js";
 import { bell } from "./alerts.js";
@@ -66,12 +67,13 @@ export class HcCamera extends LitElement {
   };
 
   static styles = [look, css`
-    :host { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--bg); overflow: hidden; container: hc / size; }
+    /* --st, --sr, --sb, --sl: what the notch and the round corners take (util/safe.js). */
+    :host { position: absolute; inset: 0; box-sizing: border-box; padding: var(--st, 0) var(--sr, 0) 0 var(--sl, 0); display: flex; flex-direction: column; background: var(--bg); overflow: hidden; container: hc / size; }
     .bar { flex: none; display: flex; align-items: center; gap: 4px; height: 48px; padding: 0 6px; }
     .bar h1 { flex: 1; min-width: 0; margin: 0; font-size: 18px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .bar button { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; }
     .bar .bell.zz { width: auto; display: flex; align-items: center; gap: 5px; padding: 0 8px; font-weight: 600; font-size: 13px; }
-    .body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 10px calc(16px + env(safe-area-inset-bottom)); scrollbar-width: thin; scrollbar-color: #3a4049 transparent; }
+    .body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 10px calc(16px + var(--sb, 0px)); scrollbar-width: thin; scrollbar-color: #3a4049 transparent; }
     .pic { position: relative; margin: 0 -10px; }
     hc-stage { width: 100%; aspect-ratio: var(--shape); max-height: min(58cqh, 100cqw * 1.2); }
     .acts { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; padding: 6px 0 10px; }
@@ -79,6 +81,7 @@ export class HcCamera extends LitElement {
     .use b { font-variant-numeric: tabular-nums; }
     .act { display: grid; justify-items: center; gap: 5px; font-size: 12px; font-weight: 500; color: #c9d0d9; min-width: 0; }
     .act > span { position: relative; width: 46px; height: 46px; border-radius: 50%; background: var(--card); color: #fff; display: grid; place-items: center; transition: background 0.15s; }
+    @media (max-width: 460px) { .acts:has(> :nth-child(8)) .act { font-size: 10px; } .acts:has(> :nth-child(8)) .act > span { width: 42px; height: 42px; } }
     .act.on > span { background: #fff; color: #101214; }
     .act.lit > span { background: var(--on); color: #101214; }
     .act.red > span { background: var(--live); color: #fff; }
@@ -103,14 +106,14 @@ export class HcCamera extends LitElement {
     }
 
     /* Full screen: the same parts, laid over the picture. */
-    :host([full]) { background: #000; }
+    :host([full]) { background: #000; padding: 0; }
     :host([full]) .body { position: absolute; inset: 0; display: block; padding: 0; overflow: hidden; }
     :host([full]) .main { position: absolute; inset: 0; overflow: hidden; }
     :host([full]) .pic { position: absolute; inset: 0; margin: 0; border-radius: 0; }
-    :host([full]) hc-stage { position: absolute; inset: 0; width: 100%; height: 100%; max-height: none; aspect-ratio: auto; }
+    :host([full]) hc-stage { position: absolute; inset: 0 var(--sr, 0px) 0 var(--sl, 0px); width: auto; height: 100%; max-height: none; aspect-ratio: auto; }
     :host([full]) .side { display: none; }
-    :host([full]) .bar { position: absolute; z-index: 3; top: 0; left: 0; right: 0; padding: env(safe-area-inset-top) 10px 0; background: linear-gradient(rgba(0,0,0,.6), transparent); text-shadow: 0 1px 5px #000; }
-    :host([full]) .under { position: absolute; z-index: 2; left: 0; right: 0; bottom: 0; padding: 26px 14px calc(8px + env(safe-area-inset-bottom)); background: linear-gradient(transparent, rgba(0,0,0,.78) 45%); display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 14px; align-items: center; }
+    :host([full]) .bar { position: absolute; z-index: 3; top: 0; left: 0; right: 0; padding: var(--st, 0px) calc(10px + var(--sr, 0px)) 0 calc(10px + var(--sl, 0px)); background: linear-gradient(rgba(0,0,0,.6), transparent); text-shadow: 0 1px 5px #000; }
+    :host([full]) .under { position: absolute; z-index: 2; left: 0; right: 0; bottom: 0; padding: 26px calc(14px + var(--sr, 0px)) calc(8px + var(--sb, 0px)) calc(14px + var(--sl, 0px)); background: linear-gradient(transparent, rgba(0,0,0,.78) 45%); display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 14px; align-items: center; }
     :host([full]) .when { grid-column: 2; min-height: 36px; }
     :host([full]) .use { grid-column: 2; height: 38px; margin: 0; }
     :host([full]) hc-track { grid-column: 2; height: 74px; margin: 0; opacity: 0.94; }
@@ -142,7 +145,7 @@ export class HcCamera extends LitElement {
       :host([answer]) .call .row { flex-direction: column; gap: 14px; }
       :host([answer]) .call .act > span { width: 58px; height: 58px; }
     }
-    .call { flex: none; padding: 14px 18px calc(26px + env(safe-area-inset-bottom)); text-align: center; }
+    .call { flex: none; padding: 14px 18px calc(26px + var(--sb, 0px)); text-align: center; }
     .call p { margin: 0 0 16px; font-size: 15px; color: var(--dim); min-height: 20px; }
     .call .row { display: flex; justify-content: center; gap: 34px; }
     .call .act { font-size: 13px; }
@@ -174,7 +177,11 @@ export class HcCamera extends LitElement {
     this._onFull = () => {
       if (!document.fullscreenElement && this._native) this._leaveFull();
     };
-    this._onScreen = () => this._layout();
+    this._onScreen = () => {
+      this._layout();
+      clearTimeout(this._later); // an iPhone says its new edges a little after it has turned
+      this._later = setTimeout(() => this._layout(), 400);
+    };
     // Locked, or in another app, and forgotten: the talk ends, and coming back hours later opens no microphone. A phone may
     // not run the timer meanwhile, so the time away is also checked on return.
     this._onHidden = () => {
@@ -633,6 +640,7 @@ export class HcCamera extends LitElement {
     if (turn) {
       s.cssText = `inset:auto;left:50%;top:50%;width:${window.innerHeight}px;height:${window.innerWidth}px;transform:translate(-50%,-50%) rotate(${turn}deg)`;
     } else s.cssText = "";
+    for (const [side, px] of Object.entries(turned(safe(), turn))) s.setProperty(`--s${side}`, `${px}px`);
   }
 
   _showUi() {

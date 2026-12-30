@@ -262,7 +262,8 @@ with what you have*: in the one house that has all of it.
 ## When something is wrong
 
 The page says what it knows, and the app's **Log** tab more. The login is never written there; the cameras' names, the
-recorder's address in your network, when somebody rang or was seen, and the name of a phone that can't be reached are.
+recorder's address in your network, when somebody rang or was seen, the name of a phone that can't be reached, and how a recording
+played on somebody's device (`A recording on somebody's device: ...`; the kind of device and browser, not whose it is) are.
 
 ## License
 

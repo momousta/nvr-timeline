@@ -29,7 +29,7 @@ export class HcOverlay extends LitElement {
 
   static styles = css`
     :host { position: fixed; inset: 0; z-index: 2147480000; background: #0f1114; display: block; }
-    .wrap { position: absolute; inset: env(safe-area-inset-top) 0 0; }
+    .wrap { position: absolute; inset: 0; }
   `;
 
   connectedCallback() {

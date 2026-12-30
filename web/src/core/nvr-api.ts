@@ -63,28 +63,17 @@ export function newClientId(random: () => number = Math.random): string {
   return out;
 }
 
-export type PlaybackMode = "native" | "hlsjs" | "none";
-
-export interface PlaybackEnv {
-  /** video.canPlayType("application/vnd.apple.mpegurl") */
-  nativeHls: string;
-  /** window.MediaSource or window.ManagedMediaSource exists */
-  mse: boolean;
-  userAgent: string;
-}
+export type PlaybackMode = "native" | "hlsjs";
 
 /**
- * Apple's WebKit (every iOS/iPadOS browser and the HA app's web view there, and Safari on macOS) plays HLS
- * itself; everything else (Chrome, Edge, Firefox, Android and its HA app) uses hls.js.
+ * How recordings can play here, the best first: hls.js wherever there is a MediaSource, on an iPhone too (iOS 17.1: ManagedMediaSource), so that
+ * every device plays them alike; else, or when that one doesn't get going, the browser's own HLS player. `last`: what worked last on this device.
  */
-export function playbackMode(env: PlaybackEnv): PlaybackMode {
-  const ua = env.userAgent;
-  const ios = /iphone|ipad|ipod/i.test(ua);
-  const webkitOnly =
-    /applewebkit/i.test(ua) && !/chrome|chromium|android|edg|firefox|opr\//i.test(ua);
-  if (env.nativeHls && (ios || webkitOnly || !env.mse)) return "native";
-  if (env.mse) return "hlsjs";
-  return env.nativeHls ? "native" : "none";
+export function playbackModes(can: { nativeHls: boolean; mse: boolean }, last = ""): PlaybackMode[] {
+  const modes: PlaybackMode[] = [];
+  if (can.mse) modes.push("hlsjs");
+  if (can.nativeHls) modes.push("native");
+  return modes.sort((a, b) => Number(b === last) - Number(a === last));
 }
 
 /** Whether the browser can decode the recording's codecs (`avc1...,mp4a...`, `hvc1...` for High). */

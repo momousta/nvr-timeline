@@ -21,6 +21,21 @@ export async function request(path, options) {
   return fetch(at(path), options);
 }
 
+/** Which build this is ("" in a test). */
+export const VIEW = new URL(import.meta.url).searchParams.get("v") || "";
+const inPhonesApp = () => !!(window.externalAppV2 || window.externalApp || window.webkit?.messageHandlers?.getExternalAuth);
+
+/**
+ * Home Assistant's app keeps its page for days, and with it the build from before an update. When somebody comes back to it: a new page. (What
+ * was open opens again. In a browser only the app's own page does this: on others somebody may be in the middle of writing something.)
+ */
+export function stayNew(alone) {
+  document.addEventListener("visibilitychange", async () => {
+    if (document.hidden || !VIEW || !(alone || inPhonesApp())) return;
+    const now = await request("static/version", { cache: "no-store" }).then((r) => (r.ok ? r.text() : VIEW)).catch(() => VIEW);
+    if (now !== VIEW && !document.hidden) location.reload();
+  });
+}
 export function wsUrl(path) {
   const url = new URL(path, here());
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";

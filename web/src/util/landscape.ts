@@ -42,7 +42,9 @@ export class TurnWatcher {
 
   constructor(private readonly _changed: () => void) {
     this._onMotion = (e: DeviceMotionEvent) => {
-      const next = turnFromMotion(e?.accelerationIncludingGravity?.x, this.turn);
+      // (An iPhone counts gravity the other way round.)
+      const x = e?.accelerationIncludingGravity?.x;
+      const next = turnFromMotion(/iP(hone|ad|od)/.test(navigator.userAgent) && typeof x === "number" ? -x : x, this.turn);
       if (next !== this.turn) {
         this.turn = next;
         this._changed();

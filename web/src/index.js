@@ -1,5 +1,5 @@
 /** NVR Timeline's page, for the app's own (index.html), and as cards on a dashboard (cards.js brings this file there). */
-import { host, onLoginLost, request } from "./core/ha.js";
+import { host, onLoginLost, request, stayNew } from "./core/ha.js";
 import { house } from "./core/house.js";
 import { onLink } from "./core/link.js";
 import { openAlerts, watchHash } from "./ui/alerts.js";
@@ -17,6 +17,7 @@ export function page() {
   h.alone = true;
   window.nvrTimeline = { open, close, isOpen, house };
   host.start();
+  stayNew(true);
   onLink(async ({ what, camera, more }) => {
     if (what === "alerts") return h.ready.then(() => openAlerts({ focus: camera }));
     const how = { live: true, ask: what === "siren" ? "siren" : "" };
@@ -33,6 +34,7 @@ export function page() {
 export function cards(renew) {
   onLoginLost(renew);
   host.start();
+  stayNew(false);
   watchHash();
   return () => host.look();
 }

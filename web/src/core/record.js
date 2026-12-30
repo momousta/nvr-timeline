@@ -4,17 +4,42 @@
  * the add-on, which names and dates them. Low ("sub") plays everywhere; High ("main") is HEVC and needs a device that
  * decodes it.
  */
-import { nvrBase, request, sleep } from "./ha.js";
+import { VIEW, nvrBase, request, sleep } from "./ha.js";
 import { justUnlocked, start } from "./unlock.js";
-import { HLS_JS_PATH, NvrError, clockAt, codecSupported, messageOf, newClientId, nextFileTime, playbackMode } from "./nvr-api.ts";
+import { HLS_JS_PATH, NvrError, clockAt, codecSupported, messageOf, newClientId, nextFileTime, playbackModes } from "./nvr-api.ts";
 
 const POLL_MS = 150;
 const KEEPALIVE_MS = 15_000;
 const LOOK_MS = 2000;
-const STUCK_LOOKS = 3; // so often in a row it hasn't moved
+const STUCK = 3; // looks in a row without a move, though there is something to play
+const NOTHING = 10; // ... and without anything
+const BEGINS = ["loadeddata", "canplay", "seeked"];
+const PLAYER = "nvr-timeline.player"; // what played last on this device
 const LIVE_EDGE_MS = 20_000; // the recorder has nothing newer than this
 const AWAY = "The app isn't answering. Is it running?";
 let hlsLoading = null;
+let told = false; // that one plays, once for a page
+
+const kept = (key) => {
+  try {
+    return localStorage.getItem(key) || "";
+  } catch {
+    return "";
+  }
+};
+const keep = (key, value) => {
+  try {
+    if (kept(key) !== value) localStorage.setItem(key, value);
+  } catch {
+    // a browser that keeps nothing
+  }
+};
+
+const drawn = (v) => v.getVideoPlaybackQuality?.().totalVideoFrames || 0;
+const inSight = (v) => {
+  const r = v.getBoundingClientRect();
+  return v.classList.contains("show") && r.bottom > 0 && r.top < innerHeight;
+};
 
 function loadHls(base) {
   if (window.Hls) return Promise.resolve(window.Hls);
@@ -69,11 +94,11 @@ export class Recording {
     this.quality = "sub";
     this._run = 0;
     const on = (n, fn) => video.addEventListener(n, () => this.status && fn());
-    on("playing", () => this._set("playing"));
+    on("playing", () => this._there() && this._set("playing"));
     on("pause", () => video.paused && !video.ended && this.state !== "error" && this._set("paused"));
     on("ended", () => this._start(nextFileTime(this.status)));
-    on("error", () => video.getAttribute("src") && this.state !== "error" && !this._hls && this._fail("playback", "The recording can't be played on this device."));
-    on("timeupdate", () => this.state === "starting" && !video.paused && !video.seeking && video.currentTime > 0 && this._set("playing"));
+    on("error", () => video.getAttribute("src") && this.state !== "error" && !this._hls && this._stuck("an error"));
+    on("timeupdate", () => this.state === "starting" && !video.paused && !video.seeking && video.currentTime > 0 && this._there() && this._set("playing"));
     on("seeked", () => this._want !== undefined && Math.abs(video.currentTime - this._want) > 0.02 && (video.currentTime = this._want));
   }
 
@@ -91,6 +116,8 @@ export class Recording {
   /** Play from a moment. Within the recording that is playing, only a jump. */
   play(hass, camera, ms, quality = "sub") {
     this.hass = hass;
+    this._tries = 0;
+    this._resting = false;
     this._want = undefined;
     this._held = false;
     ms = Math.min(ms, Date.now() - LIVE_EDGE_MS);
@@ -99,6 +126,8 @@ export class Recording {
         && ms >= st.file_start_ms && ms < st.file_end_ms - 2000) {
       this.target = ms;
       if (!this._loaded(ms)) this._set("starting"); // the old place's picture is not this moment's
+      this._from = undefined;
+      this._still = 0;
       this.video.currentTime = (ms - st.file_start_ms) / 1000;
       this._play();
       return;
@@ -136,6 +165,7 @@ export class Recording {
   toggle() {
     this._held = false;
     if (justUnlocked(this.video)) return;
+    this._resting = !this.video.paused;
     if (this.video.paused) this._play();
     else this.video.pause();
   }
@@ -168,21 +198,17 @@ export class Recording {
     let st = await nvrCall(this.hass, "api/play", { body: { channel: this.camera.nvr, stream: this.quality, time: Math.round(ms), client } });
     if (!alive()) return this._stopRemote(st.name, client);
     this._name = st.name;
-    const mode = playbackMode({
-      nativeHls: this.video.canPlayType("application/vnd.apple.mpegurl") || "",
-      mse: !!(window.ManagedMediaSource || window.MediaSource),
-      userAgent: navigator.userAgent,
-    });
     while (!st.ready) {
       if (st.state === "error") throw new NvrError("nvr", st.error || "The recorder didn't send it.");
       if (st.state === "cancelled") throw new NvrError("gone", "The recording was stopped.");
-      this._codecs(st, mode);
+      this._modes(st);
       await sleep(POLL_MS);
       if (!alive()) return;
       st = await nvrCall(this.hass, `api/status/${st.name}?c=${client}&t=${st.target_s ?? 0}`);
       if (!alive()) return;
     }
-    this._codecs(st, mode);
+    const modes = this._modes(st);
+    const mode = (this._mode = [...modes, modes[0]][this._tries]);
     const base = await nvrBase(this.hass);
     const target = st.target_s ?? 0;
     const url = `${base}hls/${st.name}/index.m3u8?c=${client}&start=${target.toFixed(3)}`;
@@ -190,63 +216,133 @@ export class Recording {
     if (mode === "native") {
       this.status = st;
       v.src = url;
-      v.addEventListener("loadedmetadata", () => {
-        if (alive() && Math.abs(v.currentTime - target) > 0.75) v.currentTime = target;
-      }, { once: true });
+      this._from = target;
       this._play(); // at once: a phone that wants a tap may not even begin to load without one
-    } else if (mode === "hlsjs") {
+    } else {
       const Hls = await loadHls(base);
       if (!alive()) return;
       const hls = new Hls({
-        startPosition: target, maxBufferLength: 30, maxMaxBufferLength: 60, backBufferLength: 60,
+        startPosition: target, ...(window.ManagedMediaSource ? { maxBufferLength: 15, maxMaxBufferLength: 30, backBufferLength: 15 } : { maxBufferLength: 30, maxMaxBufferLength: 60, backBufferLength: 60 }),
         fragLoadPolicy: { default: { maxTimeToFirstByteMs: 15_000, maxLoadTimeMs: 40_000,
           timeoutRetry: { maxNumRetry: 3, retryDelayMs: 0, maxRetryDelayMs: 0 },
           errorRetry: { maxNumRetry: 6, retryDelayMs: 500, maxRetryDelayMs: 4000 } } },
       });
       this._hls = hls;
       this.status = st;
-      hls.on(Hls.Events.MANIFEST_PARSED, () => this._play());
+      // First the jump to the moment, then play(): the other way round iOS 27 freezes it (unlock.js).
+      const begin = () => {
+        const waits = alive() && v.paused && this.state === "starting";
+        if (waits && (v.seeking || v.readyState < 2 || Math.abs(v.currentTime - target) > 0.3)) return;
+        for (const n of BEGINS) v.removeEventListener(n, begin);
+        if (waits) this._play();
+      };
+      for (const n of BEGINS) v.addEventListener(n, begin);
       hls.on(Hls.Events.ERROR, (_e, d) => {
         if (!d?.fatal || !alive()) return;
         if (d.type === Hls.ErrorTypes.MEDIA_ERROR && !this._recovered) {
           this._recovered = true;
           hls.recoverMediaError();
-        } else this._fail("playback", d.type === Hls.ErrorTypes.NETWORK_ERROR ? "Lost the connection to the recording." : "The recording can't be played.");
+        } else if (d.type === Hls.ErrorTypes.NETWORK_ERROR) this._fail("playback", "Lost the connection to the recording.");
+        else this._stuck(`hls.js: ${d.details} ${d.error?.message || ""}`);
       });
       hls.loadSource(url);
       hls.attachMedia(v);
-    } else throw new NvrError("browser", "This browser can't play the recordings.");
+    }
     this._at = undefined;
-    this._still = 0;
+    this._still = this._blind = this._drawn = 0;
+    this._moves = false;
+    this._since = performance.now();
     this._watch = setInterval(() => this._look(), LOOK_MS);
     this._alive = setInterval(() => {
       nvrCall(this.hass, `api/status/${st.name}?c=${client}`).then((s) => alive() && (this.status = { ...this.status, ...s })).catch(() => {});
     }, KEEPALIVE_MS);
   }
 
-  /** It says it plays, has what it needs, and stands still (an iPhone after a start it had refused): begin anew, once. */
+  /** Every other second: does it move? A phone's player can say that it plays and stand still, or run and draw nothing. */
   _look() {
     const v = this.video;
-    if (v.currentTime !== this._at) {
+    const at = v.currentTime;
+    const ran = at > this._at + 0.5 && !v.seeking; // (more than a push: unlock.js)
+    this._at = at;
+    if (v.ended || document.hidden || this._held || this._resting || v.refused || (v.paused && this.state === "paused")) this._still = this._blind = 0;
+    else if (!ran) {
+      if (v.paused && v.buffered.length) this._play(); // (it never came to where it was to begin: a hole there)
+      if (++this._still >= (this._ahead(at) ? STUCK : NOTHING)) this._stuck("it stands still");
+    } else {
       this._still = 0;
-      if (this._at !== undefined) this._again = false;
-      this._at = v.currentTime;
-    } else if (v.paused || v.ended || v.readyState < 3 || document.hidden) this._still = 0;
-    else if (++this._still >= STUCK_LOOKS && !this._again) {
-      this._again = true;
-      this._start(this.target);
+      const n = this._mode === "native" ? 0 : drawn(v); // (Apple's own player hardly counts)
+      const drew = !n || n !== this._drawn;
+      this._drawn = n;
+      if (drew) {
+        this._blind = 0;
+        if (!this._moves) this._works();
+      } else if (++this._blind === STUCK) {
+        const why = "its time runs, its picture doesn't";
+        if (inSight(v) && this._tries < this._modes(this.status).length) this._stuck(why);
+        else if (inSight(v) || !v.classList.contains("show")) this._tell(why); // (after all the others: rather this one than none)
+      }
     }
   }
 
-  _codecs(st, mode) {
+  /** The browser's own player begins at the moment by itself (the playlist says where). One that doesn't is sent there once it plays. */
+  _there() {
+    const from = this._from;
+    this._from = undefined;
+    const at = this.video.currentTime;
+    if (from === undefined || (at > from - 0.75 && at < from + 5)) return true;
+    this.video.currentTime = from;
+    return false;
+  }
+  /** There is more than a second to play, here or right behind a hole. */
+  _ahead(at) {
+    const { buffered } = this.video;
+    for (let i = 0; i < buffered.length; i++) if (buffered.start(i) < at + 4 && buffered.end(i) > at + 1) return true;
+    return false;
+  }
+
+  _works() {
+    this._moves = true;
+    if (this._tries || !told) this._tell("it plays", true);
+    told = true;
+    this._tries = 0;
+    // Apple's own, where ours failed: the second time in a row it comes first from then on.
+    keep(PLAYER, this._mode === "native" && !kept(PLAYER).startsWith("native") ? "native?" : this._mode);
+  }
+
+  /** The other way to play has its turn, then this one once more. */
+  _stuck(why) {
+    this._tell(why);
+    const more = this.status && this._tries < this._modes(this.status).length;
+    this._tries++;
+    if (more) this._start(this._moves ? this.clock() : this.target);
+    else this._fail("playback", "The recording doesn't play on this device. The app's log says more.");
+  }
+
+  /** For the app's log: nobody can look into somebody's phone. */
+  _tell(what, fine = false) {
+    const v = this.video;
+    const st = this.status || {};
+    const has = Array.from({ length: v.buffered.length }, (_, i) => `${v.buffered.start(i).toFixed(1)}-${v.buffered.end(i).toFixed(1)}`).join(" ") || "nothing";
+    const text = `${what} ${((performance.now() - this._since) / 1000).toFixed()} s after its start | ${this._mode} ${st.stream} ${st.codecs} ${st.width}x${st.height} | wants ${((this.target - st.file_start_ms) / 1000).toFixed(2)} is at ${v.currentTime.toFixed(2)} has ${has}`
+      + ` | ready ${v.readyState} net ${v.networkState}${v.paused ? " paused" : ""}${v.seeking ? " seeking" : ""}${v.muted ? "" : " with sound"}${v.classList.contains("show") ? "" : " hidden"}${v.pushed ? ` pushed ${v.pushed}x` : ""} ${this.state}, ${drawn(v)} pictures`
+      + `${v.error ? ` error ${v.error.code} ${v.error.message}` : ""} | ${navigator.userAgent}`;
+    nvrCall(this.hass, "api/trouble", { body: { text, fine, view: VIEW } }).catch(() => {});
+  }
+
+  /** The ways to play it here, the best first. */
+  _modes(st) {
     const MS = window.ManagedMediaSource || window.MediaSource;
-    if (!st.codecs || codecSupported(st.codecs, mode, { mse: MS && ((t) => MS.isTypeSupported(t)), native: (t) => this.video.canPlayType(t) })) return;
-    throw new NvrError("codec", st.stream === "main" ? "This device can't play the High recording. Low works everywhere." : "This device can't play this recording.");
+    const can = playbackModes({ nativeHls: !!this.video.canPlayType("application/vnd.apple.mpegurl"), mse: !!MS }, kept(PLAYER));
+    if (!can.length) throw new NvrError("browser", "This browser can't play the recordings.");
+    const plays = can.filter((mode) => !st.codecs || codecSupported(st.codecs, mode, { mse: (t) => MS.isTypeSupported(t), native: (t) => this.video.canPlayType(t) }));
+    if (!plays.length) throw new NvrError("codec", st.stream === "main" ? "This device can't play the High recording. Low works everywhere." : "This device can't play this recording.");
+    return plays;
   }
 
   _play() {
     if (this._held) return;
-    start(this.video, { muted: () => this.onChange(), refused: () => (this.state === "paused" ? this.onChange() : this._set("paused")), again: () => this._start(this.target) });
+    const run = this._run;
+    start(this.video, { wants: () => run === this._run && !this._held && !this._resting, muted: () => this.onChange(), refused: () => (this.state === "paused" ? this.onChange() : this._set("paused")), again: () => this._start(this.target) });
   }
 
   _stopRemote(name, client) {
@@ -259,10 +355,12 @@ export class Recording {
     this._hls?.destroy();
     this._hls = null;
     this._recovered = false;
+    this._from = undefined;
     this.status = null;
     const v = this.video;
-    if (v.getAttribute("src")) {
+    if (v.getAttribute("src") || v.firstElementChild) {
       v.removeAttribute("src");
+      v.replaceChildren();
       v.load();
     }
     if (this._name) this._stopRemote(this._name, this._client);

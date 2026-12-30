@@ -16,6 +16,7 @@ _LOGGER = logging.getLogger("nvr_timeline.play")
 START_S = 6.0  # a try to start one; there are two
 VIEWER_S = 45.0  # a viewer who asks for nothing this long has gone
 NOBODY_S = 30.0  # a replay without a viewer ends after this
+LEFT_S = 900.0  # so long nothing is sent to a viewer who has said goodbye
 # Memory for the frames of all replays together: 150 MB hold about 2.5 minutes of a 12-megapixel stream.
 MEMORY, MOST, LEAST = 600_000_000, 150_000_000, 40_000_000
 
@@ -24,6 +25,7 @@ class Players:
     def __init__(self, nvr: NvrClient, make: Callable[[Recording], ReplayJob]) -> None:
         self.nvr, self._make = nvr, make
         self.jobs: dict[str, ReplayJob] = {}
+        self._left: dict[str, float] = {}  # who has said goodbye, and when
 
     @property
     def busy(self) -> bool:
@@ -76,6 +78,16 @@ class Players:
                 raise
         return job
 
+    def leave(self, client: str | None) -> None:
+        """A viewer says goodbye, for good: every start has a name of its own. An iPhone's own player can go on loading for minutes after its
+        page has closed it, and the recorder would send it all that instead of what is watched now."""
+        now = time.monotonic()
+        self._left = {c: t for c, t in self._left.items() if now - t < LEFT_S}
+        if client:
+            self._left[client] = now
+
+    def has_left(self, client: str | None) -> bool:
+        return client in self._left
     def release(self, job: ReplayJob, client: str | None) -> None:
         """This viewer is done."""
         job.clients.pop(client, None)

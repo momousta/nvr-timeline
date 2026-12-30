@@ -10,8 +10,11 @@ export class Film {
   constructor(video, onChange, find) {
     Object.assign(this, { video, onChange, find, state: "idle", error: null, event: null });
     const on = (n, fn) => video.addEventListener(n, () => this.event && fn());
-    on("playing", () => this._set("playing"));
-    on("pause", () => this.state !== "error" && this._set("paused"));
+    on("playing", () => {
+      this._jumps = false;
+      this._set("playing");
+    });
+    on("pause", () => video.paused && !this._jumps && this.state !== "error" && this._set("paused"));
     on("loadedmetadata", () => this._seek());
     on("error", () => {
       this.error = { code: "playback", message: "This video can't be played." };
@@ -50,7 +53,8 @@ export class Film {
   }
 
   _play() {
-    start(this.video, { refused: () => (this.state === "paused" ? this.onChange() : this._set("paused")), again: () => this._anew() });
+    const { event } = this;
+    start(this.video, { wants: () => this.event === event, refused: () => (this.state === "paused" ? this.onChange() : this._set("paused")), again: () => this._anew() });
   }
 
   _anew() {
@@ -59,8 +63,15 @@ export class Film {
     this.play(null, camera, target);
   }
 
+  /** An event begins where its video does: no jump then (unlock.js says why). Where there is one: at rest. */
   _seek() {
-    this.video.currentTime = Math.max(0, (this.target - this.event.video.from) / 1000);
+    const { video } = this;
+    const to = Math.max(0, (this.target - this.event.video.from) / 1000);
+    if (Math.abs(video.currentTime - to) < 0.3) return;
+    this._jumps = true;
+    video.pause();
+    video.currentTime = to;
+    this._play();
   }
 
   show() {
@@ -68,6 +79,7 @@ export class Film {
   }
 
   toggle() {
+    this._jumps = false;
     if (justUnlocked(this.video)) return;
     if (this.video.paused) this._play();
     else this.video.pause();
@@ -76,6 +88,7 @@ export class Film {
   stop() {
     if (!this.event) return;
     this.event = this.error = null;
+    this._jumps = false;
     this.video.removeAttribute("src");
     this.video.load();
     this._set("idle");

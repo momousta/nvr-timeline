@@ -51,12 +51,34 @@ def test_any_moment_plays_at_once_and_again_after_a_restart(tmp_path):
             # The player goes on asking (the add-on was started again, for example): it begins where the player is.
             await rig.client.get(f"/hls/{NAME}/index.m3u8", params={"c": "c2", "start": "6"})
             assert await (await rig.client.get(f"/hls/{NAME}/init.mp4", params={"c": "c2"})).read() == init
-            assert rig.bc.seeks[-1] == datetime(2026, 10, 19, 10, 0, 7) and await starts(rig, uris[3:4], init) == [6_500 * 90]
+            assert rig.bc.seeks[-1] == datetime(2026, 10, 19, 10, 0, 7) and await starts(rig, [uris[3].replace("c1", "c2")], init) == [6_500 * 90]
             rig.players.reap(time.monotonic() + play.VIEWER_S + 1)
             assert not rig.players.jobs  # nobody asked for anything any more
 
     asyncio.run(main())
 
+
+def test_a_goodbye_is_final(tmp_path):
+    """An iPhone's own player goes on loading after its page has closed it. The recorder isn't sent after that, away from what is watched now."""
+
+    async def main():
+        async with Rig(tmp_path) as rig:
+
+            async def get(path: str, client: str) -> int:
+                return (await rig.client.get(f"/hls/{NAME}/{path}", params={"c": client})).status
+
+            await rig.play(A + 20_000, client="old")
+            await rig.ready(NAME, 20.0, client="old")
+            await rig.client.post(f"/api/stop/{NAME}", params={"c": "old"})
+            await asyncio.sleep(0.05)
+            asked = len(rig.bc.seeks)
+            assert [await get(p, "old") for p in ("index.m3u8", "init.mp4", "t90000-92000.m4s")] == [410] * 3
+            assert not rig.players.jobs and len(rig.bc.seeks) == asked
+            await rig.play(A + 40_000, client="new")
+            await rig.ready(NAME, 40.0, client="new")
+            assert [await get("t90000-92000.m4s", "old"), await get("t40000-42000.m4s", "new")] == [410, 200] and len(rig.bc.seeks) == asked + 1
+
+    asyncio.run(main())
 
 def test_a_goodbye_doesn_t_stop_what_somebody_else_is_asking_for(tmp_path):
     """A page that jumps says goodbye and asks again at once; the goodbye may arrive while the recorder is being asked."""
@@ -127,3 +149,20 @@ def test_the_playlist_covers_the_recording_and_only_its_names_are_taken():
     assert sum(s for _, s in hls.plan(1800.0, 3.0)) == 1799 and hls.plan(1.0, 2.0) == [("t0-end.m4s", 2.0)]
     assert hls.parse("t2000-4000.m4s") == (2000, 4000) and hls.parse("t4000-end.m4s") == (4000, None)
     assert [hls.parse(n) for n in ("t4000-2000.m4s", "init.mp4", "t1-2.m4s.x", "../t0-2000.m4s")] == [None] * 4
+
+
+def test_a_page_tells_why_a_recording_does_not_play(tmp_path, caplog):
+    caplog.set_level("INFO")
+
+    async def run():
+        async with Rig(tmp_path) as r:
+            r.server._view = "this one"
+            await r.client.post("/api/trouble", json={"text": "it plays", "fine": True, "view": "another"})
+            for n in range(40):
+                assert (await r.client.post("/api/trouble", json={"text": f"it stands still\n{n} " + "x" * 2000})).status == 200
+            return [(m.levelname, m.getMessage()) for m in caplog.records if "somebody's device" in m.getMessage()]
+
+    levels, told = zip(*asyncio.run(run()))
+    assert levels[0] == "INFO" and set(levels[1:]) == {"WARNING"} and told[0].endswith("(its page is from before an update): it plays")
+    told = told[1:]
+    assert len(told) == 29 and "still 0 xx" in told[0] and max(map(len, told)) < 800, "one line, not endless, and not all day"

@@ -116,6 +116,9 @@ def user_of(request: web.Request) -> str:
     return request.headers.get("X-Remote-User-Id", "")
 
 
+MOST_TROUBLES = 30  # an hour, in the log
+
+
 class Server:
     def __init__(self, version: str, static: str, nvr: NvrClient, streams: Streams, controls: Controls, talk: TalkManager, exports: Exports, timeline: Timeline, events: Events, players: Players, cutter: Cutter, others: Others, alerts: Alerts, first: FirstStart, options: dict | None = None, views: Views | None = None, frames: KeyReader | None = None) -> None:
         """`options`: the user's; `frames`: reads for /api/frames only."""
@@ -139,6 +142,7 @@ class Server:
         self._session: aiohttp.ClientSession | None = None
         self._open: set[web.WebSocketResponse] = set()
         self._view = ""
+        self._troubles: list[float] = []  # when a page has told of one
 
     def app(self) -> web.Application:
         app = web.Application(middlewares=[self._guard], client_max_size=MAX_SNAPSHOT_BYTES)
@@ -149,7 +153,7 @@ class Server:
             ("GET", "/timeline/v/{camera}/{name}.mp4", self.video), ("GET", "/timeline/c/{camera}/{name}.{ending:gif|jpg}", self.clip_of),
             ("GET", "/api/clip", self.clip), ("POST", "/api/frames", self.key_frames),
             ("GET", "/api/live", self.live), ("GET", "/api/talk", self.talking),
-            ("POST", "/api/play", self.play), ("GET", "/api/status/{name}", self.status), ("POST", "/api/stop/{name}", self.stop),
+            ("POST", "/api/play", self.play), ("GET", "/api/status/{name}", self.status), ("POST", "/api/stop/{name}", self.stop), ("POST", "/api/trouble", self.trouble),
             ("GET", "/hls/{name}/index.m3u8", self.playlist), ("GET", "/hls/{name}/init.mp4", self.init), ("GET", "/hls/{name}/{segment}", self.segment),
             ("POST", "/api/cut", self.cut), ("GET", "/api/cut/{id}", self.cut_status), ("POST", "/api/cut/{id}/cancel", self.cut_cancel),
             ("GET", "/api/state", self.state), ("POST", "/api/light", self.light), ("POST", "/api/siren", self.siren), ("POST", "/api/show", self.show), ("POST", "/api/others", self.set_others),
@@ -436,19 +440,34 @@ class Server:
 
     async def status(self, request: web.Request) -> web.Response:
         job = self.players.get(request.match_info["name"])
-        if job is None:
+        if job is None or self.players.has_left(self._client_of(request)):
             return error(404, "gone", "This recording is no longer being played")
         job.touch(self._client_of(request))
         t = request.query.get("t")
         return web.json_response(job.status(float(t) if t else None), headers=NO_STORE)
 
     async def stop(self, request: web.Request) -> web.Response:
-        job = self.players.get(request.match_info["name"])
+        job, client = self.players.get(request.match_info["name"]), self._client_of(request)
+        self.players.leave(client)
         if job is not None:
-            self.players.release(job, self._client_of(request))
+            self.players.release(job, client)
+        return web.json_response({}, headers=NO_STORE)
+
+    async def trouble(self, request: web.Request) -> web.Response:
+        """A page says why a recording doesn't play on its device, or once that it does (`fine`). Only for the log."""
+        said = await request.json()
+        text = "".join(c if c.isprintable() else " " for c in str(said.get("text", "")))[:700]
+        now = time.monotonic()
+        self._troubles = [t for t in self._troubles if now - t < 3600]
+        if text and len(self._troubles) < MOST_TROUBLES:
+            self._troubles.append(now)
+            old = " (its page is from before an update)" if said.get("view") not in (None, "", self._view_version()) else ""
+            _LOGGER.log(logging.INFO if said.get("fine") else logging.WARNING, "A recording on somebody's device%s: %s", old, text)
         return web.json_response({}, headers=NO_STORE)
 
     async def _job(self, request: web.Request) -> ReplayJob:
+        if self.players.has_left(self._client_of(request)):
+            raise web.HTTPGone
         job = await self.players.again(request.match_info["name"])
         if job is None:
             raise NvrError("it has no such recording")

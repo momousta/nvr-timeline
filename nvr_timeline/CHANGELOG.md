@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.9.2 (2026-12-30)
+
+- **Recordings on an iPhone** play with the same player as everywhere else now. Apple's own, used there until now, is only the second way: on iOS 27
+  it can stay in a jump to another moment for good (an event tapped while a recording plays, the time track moved), without a word. It also went
+  on asking for recordings that had been closed, and the recorder was busy with those. A player that was closed gets nothing any more, also on a
+  page from before this version.
+- **iOS 27 freezes a video** that jumps to its moment after it was started and before its first picture. Ours jump first now. One that
+  stands still all the same is pushed after a second, and after six the other player has its turn.
+- **Sideways on an iPhone** nothing lies under the notch or the round corners any more, and *Full screen* shows the whole picture.
+- **After an update** a phone's Home Assistant app went on with the old page, for days if nobody closed it. It takes the new one now when
+  somebody comes back to it.
+- The app's log says once that a recording plays on somebody's device, and why when one doesn't.
 ## 0.9.1 (2026-12-30)
 
 - **An iPhone in Low Power Mode plays recordings.** They stood still there, without a word: in that mode a video may only start in the very moment
