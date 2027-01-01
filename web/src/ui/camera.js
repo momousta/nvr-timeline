@@ -207,9 +207,14 @@ export class HcCamera extends LitElement {
     return this.house.can.play && !!this.cam?.past;
   }
 
-  /** The event whose video shows this moment, at a camera without a recorder. */
+  /** There is at most a video of an event here. */
+  get _films() {
+    return this.head.live ? !!this.cam.film : this.house.films(this.cam.id, this.head.now());
+  }
+
+  /** The event whose video shows this moment, where nothing else does. */
   get _video() {
-    return this.cam.film && this._plays && !this.head.live ? this.house.videoAt(this.camera, this.head.now()) : null;
+    return this._films && this._plays && !this.head.live ? this.house.videoAt(this.camera, this.head.now()) : null;
   }
 
   connectedCallback() {
@@ -368,7 +373,7 @@ export class HcCamera extends LitElement {
 
   /** An event is its recording, from its beginning. */
   openEvent(e) {
-    this.jump(e.video?.from ?? e.t - (e.files && !this.house.camera(e.cam)?.film ? BEFORE_MS : 0));
+    this.jump(e.video?.from ?? e.t - (e.files && !this.house.films(e.cam, e.t) ? BEFORE_MS : 0));
     this._picked = e;
     this.requestUpdate();
   }
@@ -506,7 +511,7 @@ export class HcCamera extends LitElement {
 
   /** The page to download a part of the recording, around what is on screen. */
   _download() {
-    if (this.cam.film) return download(`${eventVideo(this._video)}?save`); // its video is a file already
+    if (this._video) return download(`${eventVideo(this._video)}?save`); // it is a file already
     const { head } = this;
     const newest = Date.now() - NEWEST_MS;
     const seen = this._during;
@@ -672,8 +677,8 @@ export class HcCamera extends LitElement {
     const rec = this.stage?.rec;
     const past = this.house.can.track && !!c.past;
     const seen = this._picked;
-    const picture = seen && !head.live && (c.film ? !seen.video : seen.files && rec?.state === "error") ? eventPicture(seen) : "";
-    const playing = !this._plays || head.live || (c.film && !this._video) ? null : rec?.state === "playing" || rec?.state === "starting";
+    const picture = seen && !head.live && (this._films ? !seen.video : seen.files && rec?.state === "error") ? eventPicture(seen) : "";
+    const playing = !this._plays || head.live || (this._films && !this._video) ? null : rec?.state === "playing" || rec?.state === "starting";
     return html`
       <div class="bar">
         <button @click=${() => (this.full && !this._sideways ? this._leaveFull() : this._close())} aria-label=${this.full && !this._sideways ? "Leave full screen" : "Back"}>${icon(this.answer ? mdiClose : mdiChevronLeft)}</button>
@@ -732,7 +737,7 @@ export class HcCamera extends LitElement {
       ${c.talk ? this._act(talk.state === "connecting" ? "Calling" : talk.state === "on" ? "Mute" : "Talk", mdiMicrophone, () => this._toggleTalk(), { cls: `talk ${talk.state === "on" ? "on" : talk.state === "connecting" ? "busy" : ""}`, label: talk.state === "on" ? "Turn the microphone off" : "Talk" }) : nothing}
       ${this._act("Sound", this._sound ? mdiVolumeHigh : mdiVolumeOff, () => this._setSound(!this._sound), { cls: this._sound ? "on" : "", label: this._sound ? "Turn the sound off" : "Turn the sound on" })}
       ${this._act("Photo", mdiCamera, () => this._photo(), { label: "Save this picture" })}
-      ${this._plays && (!c.film || this._video) ? this._act("Download", mdiDownload, () => this._download(), { label: "Download a part of the recording" }) : nothing}
+      ${this._plays && (!this._films || this._video) ? this._act("Download", mdiDownload, () => this._download(), { label: "Download a part of the recording" }) : nothing}
       ${light ? this._act("Light", light.state === "on" ? mdiFlashlight : mdiFlashlightOff, () => this._light(), { cls: light.state === "on" ? "lit" : "", label: light.state === "on" ? "Turn the light off" : "Turn the light on", disabled: light.state === "unavailable" }) : nothing}
       ${siren ? this._act(sounding ? "Stop" : "Siren", mdiAlarmLight, () => this._sirenTap(), { cls: `siren ${sounding ? "red" : ""}`, label: sounding ? "Stop the siren" : "Siren (asks first)", disabled: siren.state === "unavailable" }) : nothing}
       ${!this.moment && own ? this._act(own.label || "Use", own.icon || mdiCheck, () => this._use(own)) : nothing}

@@ -101,7 +101,7 @@ class Streams:
         new = config(cameras, self._credentials)
         self.names = {name: "" for name in new["streams"]} | {
             name: there for c in cameras if c.own[0] for name, there in zip((c.id, f"{c.id}_hd", f"{c.id}_alt"), (c.own[0], c.own[1] or c.own[0], c.own[2]), strict=True) if there
-        }  # fmt: skip
+        } | {c.tap: c.record for c in cameras if c.record_days}  # fmt: skip
         if new == self._config and (not new["streams"] or self._task and not self._task.done()):
             return
         await self.close()

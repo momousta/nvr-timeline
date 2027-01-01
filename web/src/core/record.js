@@ -78,7 +78,7 @@ export async function nvrCall(hass, path, { body, blob } = {}) {
   }
   const data = await r.json().catch(() => null);
   if (r.ok) return data;
-  if (data?.error === "no_recording") throw new NvrError("no_recording", "The recorder has no recording of this moment.");
+  if (data?.error === "no_recording") throw new NvrError("no_recording", "There is no recording of this moment.");
   if (data?.error === "nvr") throw new NvrError("nvr", `The recorder: ${data.message}`);
   throw new NvrError(data?.error === "gone" ? "gone" : "addon", data?.message || AWAY);
 }
@@ -181,7 +181,7 @@ export class Recording {
     this._go(run, ms).catch((err) => {
       if (run !== this._run) return;
       const code = err instanceof NvrError ? err.code : "playback";
-      this._fail(code, code === "no_recording" && ms > Date.now() - 5 * 60e3 ? "The recorder hasn't stored this moment yet." : messageOf(err));
+      this._fail(code, code === "no_recording" && ms > Date.now() - 5 * 60e3 ? "This moment hasn't been stored yet." : messageOf(err));
     });
   }
 
@@ -195,7 +195,7 @@ export class Recording {
   async _go(run, ms) {
     const alive = () => run === this._run;
     const client = this._client;
-    let st = await nvrCall(this.hass, "api/play", { body: { channel: this.camera.nvr, stream: this.quality, time: Math.round(ms), client } });
+    let st = await nvrCall(this.hass, "api/play", { body: { channel: this.camera.nvr ?? this.camera.id, stream: this.quality, time: Math.round(ms), client } });
     if (!alive()) return this._stopRemote(st.name, client);
     this._name = st.name;
     while (!st.ready) {
@@ -254,7 +254,7 @@ export class Recording {
     this._since = performance.now();
     this._watch = setInterval(() => this._look(), LOOK_MS);
     this._alive = setInterval(() => {
-      nvrCall(this.hass, `api/status/${st.name}?c=${client}`).then((s) => alive() && (this.status = { ...this.status, ...s })).catch(() => {});
+      nvrCall(this.hass, `api/status/${st.name}?c=${client}`).then((s) => alive() && (this.status = { ...this.status, ...s, file_end_ms: st.file_end_ms })).catch(() => {}); // (its end as it is in our playlist: somebody else's may be longer)
     }, KEEPALIVE_MS);
   }
 

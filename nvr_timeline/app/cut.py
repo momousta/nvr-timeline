@@ -8,6 +8,8 @@ It is read from the NVR itself, watched or not, and much faster than it plays:
 A piece is the GOPs whose keyframes lie in it. They are timed by the recording's own clock, the same in every replay, so
 pieces join without a gap or a repeat. They go to disk in order as they come; at the end the index goes in front of them.
 A cut starts with the keyframe at or before its start (at most ~1 s earlier in Low, ~2 s in High) and ends to the frame.
+
+Of a camera that this app records itself (tapes.py) a part is only copied.
 """
 
 from __future__ import annotations
@@ -26,8 +28,9 @@ from typing import Callable
 from baichuan import BcClient, BcError
 from bcmedia import AudioFrame, BcMediaParser, VideoFrame
 from exports import Export, Exports, file_name, local_time, new_id
-from fmp4mux import AAC_FRAME, VIDEO_TIMESCALE, Muxer, MuxError, adts_config, adts_payload, mdat_header, sample_data
+from fmp4mux import AAC_FRAME, FLAGS_SYNC, VIDEO_TIMESCALE, Muxer, MuxError, adts_config, adts_payload, fragment_tracks, mdat_header, sample_data
 from reolink import FILED_MS, Credentials, NvrClient, NvrError, Recording
+from tapes import Part, Tape, Tapes
 
 _LOGGER = logging.getLogger("nvr_timeline.cut")
 
@@ -49,6 +52,7 @@ SEEK_SLACK_MS = 30_000
 TRIES = 3
 RETRY_S = 1.5
 KEEP_S = 30 * 60
+WRITTEN_MS = 12_000  # so long after a moment this app has written it: a group of pictures may be 10 s
 
 
 class CutError(Exception):
@@ -211,6 +215,23 @@ class Mp4Writer:
             _remove(p)
 
 
+def copied(tape: Tape, p: Part) -> CutGop:
+    """A fragment of a tape, as if the recorder had sent it. (Its clock: the file's.)"""
+    data = tape.read(p.start, p.start + 1)
+    (begins, at, samples), *sound = fragment_tracks(data)
+    us = lambda ticks: round(ticks * 1_000_000 / VIDEO_TIMESCALE)  # noqa: E731
+    g = CutGop(us(begins))
+    for seconds, size, flags in samples:
+        g.video.append((us(begins), flags == FLAGS_SYNC, data[at : at + size]))
+        begins, at = begins + seconds, at + size
+    g.next_us = us(begins)
+    for heard, at, pieces in sound:
+        for n, (_, size) in enumerate(pieces):
+            g.audio.append((round((heard + n * AAC_FRAME) * 1_000_000 / tape.muxer.audio.rate), data[at : at + size]))
+            at += size
+    return g
+
+
 def _remove(path: str) -> None:
     try:
         os.remove(path)
@@ -228,7 +249,7 @@ def player_clock(players, name: str) -> tuple[int, float] | None:
 @dataclass
 class Cut:
     id: str
-    channel: int
+    channel: int | str  # (Camera.records)
     stream: str
     from_ms: int
     to_ms: int
@@ -260,14 +281,16 @@ class Cutter:
         nvr: NvrClient,
         credentials: Callable[[], Credentials],
         exports: Exports,
-        rotations: dict[int, int],
+        rotations: dict[int | str, int],
         clock_of: Callable[[str], tuple[int, float] | None] = lambda name: None,
+        tapes: Tapes | None = None,
     ) -> None:
         self.nvr = nvr
         self._credentials = credentials
         self.exports = exports
         self.rotations = rotations
         self._clock_of = clock_of  # the clock a player of that recording already uses: the cut is what was previewed
+        self.tapes = tapes
         self._turn = asyncio.Lock()
         self.cuts: dict[str, Cut] = {}
 
@@ -275,7 +298,7 @@ class Cutter:
     def busy(self) -> bool:
         return any(not c.ended for c in self.cuts.values())
 
-    def start(self, channel: int, stream: str, from_ms: int, to_ms: int, title: str) -> Cut:
+    def start(self, channel: int | str, stream: str, from_ms: int, to_ms: int, title: str) -> Cut:
         now = time.monotonic()
         for c in [c for c in self.cuts.values() if c.ended and now - c.ended > KEEP_S]:
             del self.cuts[c.id]
@@ -303,26 +326,26 @@ class Cutter:
             async with self._turn:
                 cut.state = "reading"
                 try:
-                    await self._cut(cut, SPEED[cut.stream])
+                    await (self._copy(cut) if isinstance(cut.channel, str) else self._cut(cut, SPEED[cut.stream]))
                 except Thinned:
                     _LOGGER.warning("Channel %d sends only keyframes at speed %d; reading slower", cut.channel, SPEED[cut.stream])
                     await self._cut(cut, SURE_SPEED[cut.stream])
             cut.state = "done"
             _LOGGER.info(
-                "Saved %.0f s of channel %d %s in %.1f s (%.1f MB)",
+                "Saved %.0f s of channel %s %s in %.1f s (%.1f MB)",
                 cut.seconds, cut.channel, cut.stream, time.monotonic() - t0, cut.item.size / 1e6,
             )  # fmt: skip
         except asyncio.CancelledError:
             cut.state = "cancelled"
         except (CutError, NvrError, BcError, MuxError) as err:
             cut.state, cut.error = "error", str(err)
-            _LOGGER.warning("A cut of channel %d failed: %s", cut.channel, err)
+            _LOGGER.warning("A cut of channel %s failed: %s", cut.channel, err)
         except OSError as err:
             cut.state, cut.error = "error", f"disk: {type(err).__name__}"
-            _LOGGER.warning("A cut of channel %d failed: %s", cut.channel, err)
+            _LOGGER.warning("A cut of channel %s failed: %s", cut.channel, err)
         except Exception as err:  # noqa: BLE001 - whatever it was, whoever waits for it must hear
             cut.state, cut.error = "error", f"Something went wrong ({type(err).__name__})."
-            _LOGGER.exception("A cut of channel %d failed", cut.channel)
+            _LOGGER.exception("A cut of channel %s failed", cut.channel)
         finally:
             cut.ended = time.monotonic()
             cut.pieces = []  # with their frames
@@ -352,14 +375,46 @@ class Cutter:
                 for g in p.gops:
                     writer.add(p.clock, g)
                 p.gops = []
-            cut.seconds = await asyncio.get_running_loop().run_in_executor(None, writer.finish, out, self.rotations.get(cut.channel, 0))
-            name = file_name(cut.title, local_time(round(max(writer.first_ms or 0, cut.from_ms)), self.nvr.cached_offset()), "mp4")
-            cut.item = self.exports.adopt(out, name, "video/mp4")
+            await self._finish(cut, writer, out)
         finally:
             for r in readers:
                 r.cancel()
             writer.drop(out)  # (a finished file has its own name by now)
             await asyncio.gather(*readers, return_exceptions=True)
+
+    async def _finish(self, cut: Cut, writer: Mp4Writer, out: str) -> None:
+        cut.seconds = await asyncio.get_running_loop().run_in_executor(None, writer.finish, out, self.rotations.get(cut.channel, 0))
+        name = file_name(cut.title, local_time(round(max(writer.first_ms or 0, cut.from_ms)), self.nvr.cached_offset()), "mp4")
+        cut.item = self.exports.adopt(out, name, "video/mp4")
+
+    async def _copy(self, cut: Cut) -> None:
+        """Out of this app's own recordings."""
+        await asyncio.sleep(max(0.0, cut.to_ms + WRITTEN_MS - time.time() * 1000) / 1000)
+        os.makedirs(self.exports.folder, exist_ok=True)
+        part = os.path.join(self.exports.folder, cut.id + ".media")
+        out = part + ".mp4"
+        writer = Mp4Writer(part, cut.to_ms)
+        try:
+            await asyncio.to_thread(self._copied, cut, writer)
+            await self._finish(cut, writer, out)
+        finally:
+            writer.drop(out)
+
+    def _copied(self, cut: Cut, writer: Mp4Writer) -> None:
+        whole = Piece(None, cut.from_ms, cut.to_ms, 0)
+        cut.pieces = [whole]
+        parts = self.tapes.parts(cut.channel, cut.from_ms, cut.to_ms)
+        if parts:
+            first = parts[0][0].muxer
+            writer.codec, writer.params, writer.audio_cfg = first.codec_name, first.params, first.audio
+        for tape, p in parts:
+            if tape.muxer.params != writer.params:
+                break  # from here on the camera sends another picture: that can't be in the same file
+            g = copied(tape, p)
+            if tape.muxer.audio != writer.audio_cfg:
+                g.audio = []
+            writer.add(Clock(None, 0, (g.us, float(tape.start_ms + p.start))), g)
+            whole.read_ms = tape.start_ms + p.end - cut.from_ms
 
     async def _plan(self, cut: Cut) -> list[Piece]:
         """The part's pieces, over as many recordings as it spans (the NVR starts a new one every 30 minutes)."""

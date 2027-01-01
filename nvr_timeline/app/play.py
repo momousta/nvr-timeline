@@ -1,5 +1,5 @@
-"""Who watches which recording: one replay (replay.py) per recording, shared by everybody who watches it, and ended when
-nobody does. Viewers send their own id with every request."""
+"""Who watches which recording: one replay (replay.py; of this app's own recordings a tapes.TapeJob) per recording, shared by everybody who
+watches it, and ended when nobody does. Viewers send their own id with every request."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from typing import Callable
 from baichuan import BcAuthError, BcError
 from reolink import NAME_RE, NvrClient, Recording, channel_of, stream_of, utc_from_name
 from replay import ReplayJob
+from tapes import Tapes
 
 _LOGGER = logging.getLogger("nvr_timeline.play")
 START_S = 6.0  # a try to start one; there are two
@@ -22,8 +23,8 @@ MEMORY, MOST, LEAST = 600_000_000, 150_000_000, 40_000_000
 
 
 class Players:
-    def __init__(self, nvr: NvrClient, make: Callable[[Recording], ReplayJob]) -> None:
-        self.nvr, self._make = nvr, make
+    def __init__(self, nvr: NvrClient, make: Callable[[Recording], ReplayJob], tapes: Tapes | None = None) -> None:
+        self.nvr, self._make, self.tapes = nvr, make, tapes
         self.jobs: dict[str, ReplayJob] = {}
         self._left: dict[str, float] = {}  # who has said goodbye, and when
 
@@ -51,6 +52,8 @@ class Players:
         """The replay a player goes on asking for: also after a restart, or when it had ended for want of viewers."""
         if (job := self.get(name)) is not None:
             return job
+        if self.tapes and (own := await asyncio.to_thread(self.tapes.named, name)):
+            return await self._ensure(own, None, None)
         start = utc_from_name(name) if NAME_RE.match(name) else None
         rec = await self.nvr.find(channel_of(name), stream_of(name), int(start.timestamp() * 1000) + 1000) if start else None
         return await self._ensure(rec, None, None) if rec is not None and rec.name == name else None

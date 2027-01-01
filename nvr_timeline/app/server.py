@@ -82,6 +82,7 @@ from replay import ReplayJob, Superseded
 from streams import Streams
 from talk import RATE as TALK_RATE
 from talk import TalkError, TalkManager
+from tapes import Tapes
 from timeline import Timeline
 from views import Views
 
@@ -120,10 +121,10 @@ MOST_TROUBLES = 30  # an hour, in the log
 
 
 class Server:
-    def __init__(self, version: str, static: str, nvr: NvrClient, streams: Streams, controls: Controls, talk: TalkManager, exports: Exports, timeline: Timeline, events: Events, players: Players, cutter: Cutter, others: Others, alerts: Alerts, first: FirstStart, options: dict | None = None, views: Views | None = None, frames: KeyReader | None = None) -> None:
-        """`options`: the user's; `frames`: reads for /api/frames only."""
+    def __init__(self, version: str, static: str, nvr: NvrClient, streams: Streams, controls: Controls, talk: TalkManager, exports: Exports, timeline: Timeline, events: Events, players: Players, cutter: Cutter, others: Others, alerts: Alerts, first: FirstStart, options: dict | None = None, views: Views | None = None, frames: KeyReader | None = None, tapes: Tapes | None = None) -> None:
+        """`options`: the user's; `frames`: reads for /api/frames only; `tapes`: what this app records itself."""
         self.version, self.static = version, static
-        self.views, self.frames = views, frames
+        self.views, self.frames, self.tapes = views, frames, tapes
         self.siren_script = str((options or {}).get("siren_script") or "")
         self.token = str((options or {}).get("api_token") or "")
         if self.token and len(self.token) < SHORTEST_TOKEN:
@@ -239,7 +240,7 @@ class Server:
     async def live_json(self, _request: web.Request) -> web.Response:
         now = time.time()
         self.events.watch()
-        return web.json_response({"now": round(now, 1), **self.timeline.live(now), "e": self.events.versions(), "rec": self.views.recording() if self.views else {}, "asking": self.events.asking(now), "cameras": self._rev(), "problem": self.problem}, headers=NO_STORE)
+        return web.json_response({"now": round(now, 1), **self.timeline.live(now), "e": self.events.versions(), "rec": self.views.recording() if self.views else {}, "tapes": self.tapes.since() if self.tapes else {}, "asking": self.events.asking(now), "cameras": self._rev(), "problem": self.problem}, headers=NO_STORE)
 
     async def day_json(self, request: web.Request) -> web.Response:
         return web.json_response(self.timeline.day(int(request.match_info["day"])), headers=NO_STORE)
@@ -285,6 +286,7 @@ class Server:
         return web.json_response({
             "version": self.version, "up_s": round(time.time() - self.started), "recorder": self.recorder, "problem": self.problem,
             "cameras": {c.id: c.online for c in self.cameras}, "streams": self.streams.running, "timeline": self.timeline.health(), "events": self.events.health(),
+            "recorded_s": self.tapes.health() if self.tapes else {},
             "playing": {j.name: {"state": j.state, "viewers": len(j.clients), "seeks": j.seeks} for j in self.players.jobs.values()}, "saving": self.cutter.busy, "last_error": self.nvr.last_error,
         }, headers=NO_STORE)  # fmt: skip
 
@@ -309,7 +311,7 @@ class Server:
         d = await request.json()
         from_ms, to_ms = int(d["from"]), int(d["to"])
         channel, stream = self._moment(d["channel"], d.get("stream", "sub"), from_ms, to_ms)
-        if not 0 < to_ms - from_ms <= LONGEST_FRAMES_MS:
+        if isinstance(channel, str) or not 0 < to_ms - from_ms <= LONGEST_FRAMES_MS:
             raise ValueError
         if self._asked >= FRAMES_WAITING:
             return error(429, "busy", "Too many ask for frames")
@@ -416,9 +418,11 @@ class Server:
         return ws
 
     # ── recordings ──
-    def _moment(self, channel: object, stream: object, *times: int) -> tuple[int, str]:
-        channel = int(channel)
-        if stream not in STREAMS or not any(c.channel == channel for c in self.cameras) or not all(0 < t <= time.time() * 1000 + 86_400_000 for t in times):
+    def _moment(self, channel: object, stream: object, *times: int) -> tuple[int | str, str]:
+        """`channel`: as the page knows it (Camera.records)."""
+        if not any(c.records == channel for c in self.cameras):
+            channel = int(channel)
+        if stream not in STREAMS or not any(c.records == channel for c in self.cameras) or not all(0 < t <= time.time() * 1000 + 86_400_000 for t in times):
             raise ValueError
         return channel, stream
 
@@ -431,9 +435,9 @@ class Server:
         d = await request.json()
         t_ms, client = int(d["time"]), str(d.get("client") or "")
         channel, stream = self._moment(d["channel"], d.get("stream", "sub"), t_ms)
-        rec = await self.nvr.find(channel, stream, t_ms)
+        rec = await (asyncio.to_thread(self.tapes.find, channel, t_ms) if isinstance(channel, str) else self.nvr.find(channel, stream, t_ms))
         if rec is None:
-            return error(404, "no_recording", "The recorder has no recording of this moment")
+            return error(404, "no_recording", "There is no recording of this moment")
         at = min(max(0.0, (t_ms - rec.start_ms) / 1000), max(0.0, rec.duration_s - 1))
         job = await self.players.start(rec, int(at * 1000), client if CLIENT.fullmatch(client) else None)
         return web.json_response(job.status(at), headers=NO_STORE)
@@ -479,7 +483,7 @@ class Server:
         start = float(start) if start else None
         if start is not None and job.muxer is None:
             job.demand_ms = int(start * 1000)  # one that was started again begins where the player will
-        body = hls.playlist(job.duration_s, job.grid_s, f"?c={client}" if client else "", start)
+        body = hls.playlist(job.plan(), f"?c={client}" if client else "", start)
         return web.Response(text=body, content_type="application/vnd.apple.mpegurl", headers=NO_STORE)
 
     async def init(self, request: web.Request) -> web.Response:
@@ -512,9 +516,13 @@ class Server:
         if seconds > most + 1:
             return error(413, "too_long", f"At most {most // 60} minutes at a time in {'Low' if stream == 'sub' else 'High'}")
         os.makedirs(self.exports.folder, exist_ok=True)
-        if shutil.disk_usage(self.exports.folder).free < LEAST_FREE + 2 * seconds * PART_BYTES_S[stream]:  # (it is there twice for a moment)
+        size = seconds * PART_BYTES_S[stream]
+        if isinstance(channel, str):
+            size = sum(p.size for _, p in await asyncio.to_thread(self.tapes.parts, channel, from_ms, to_ms))
+        if shutil.disk_usage(self.exports.folder).free < LEAST_FREE + 2 * size:  # (it is there twice for a moment)
             return error(507, "disk", "Home Assistant's disk is too full for a part this long")
-        cut = self.cutter.start(channel, stream, from_ms, to_ms, clean_title(d.get("title")) or f"Camera {channel + 1}")
+        name = next(c.name for c in self.cameras if c.records == channel)
+        cut = self.cutter.start(channel, stream, from_ms, to_ms, clean_title(d.get("title")) or clean_title(name) or "Camera")
         return web.json_response(cut.status(), headers=NO_STORE)
 
     async def cut_status(self, request: web.Request) -> web.Response:

@@ -43,7 +43,7 @@ export function cancelCut(cut = current) {
 
 async function run(cut) {
   const { hass, camera, from, to, quality } = cut;
-  let r = await nvrCall(hass, "api/cut", { body: { channel: camera.nvr, stream: quality, from: Math.round(from), to: Math.round(to), title: camera.name } });
+  let r = await nvrCall(hass, "api/cut", { body: { channel: camera.nvr ?? camera.id, stream: quality, from: Math.round(from), to: Math.round(to), title: camera.name } });
   cut.id = r.id;
   if (cut.stopped) cancelCut(cut);
   for (let misses = 0; r.state === "waiting" || r.state === "reading"; ) {

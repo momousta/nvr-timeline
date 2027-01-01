@@ -53,20 +53,22 @@ class Timeline:
             await asyncio.to_thread(self.store.tick, None, True)
 
     async def use(self, cameras: list[Camera]) -> None:
-        """These are the cameras now. Only the recorder's are read live: another one may sleep, and would wake up for it."""
+        """These are the cameras now. Only the recorder's are read live, and those that this app records: another one may sleep, and would
+        wake up for it."""
         if not self.on:
             return
         self._cameras = {c.id: c for c in cameras}
         self.also(self._more)
-        self.past.cams = cameras = [c for c in cameras if c.channel is not None]
+        self.past.cams = [c for c in cameras if c.channel is not None]
+        cameras = [c for c in cameras if c.records is not None]
         for cid, tap in list(self.taps.items()):
             new = self._cameras.get(cid)
-            if new is None or (new.cell, new.rotate, new.low_url, new.own) != (tap.cam.cell, tap.cam.rotate, tap.cam.low_url, tap.cam.own):
+            if new is None or (new.cell, new.rotate, new.low_url, new.own, new.tap, new.record) != (tap.cam.cell, tap.cam.rotate, tap.cam.low_url, tap.cam.own, tap.cam.tap, tap.cam.record):
                 tap.stop()
                 del self.taps[cid]
         for c in cameras:
             if c.id not in self.taps:
-                self.taps[c.id] = Tap(c, self._url(c.id), self.store, self._clips)
+                self.taps[c.id] = Tap(c, self._url(c.tap), self.store, self._clips)
                 self.taps[c.id].start()
                 await asyncio.sleep(0.5)  # one new connection to the recorder at a time
 

@@ -270,6 +270,13 @@ def adts_config(frame: bytes) -> AdtsConfig:
     return AdtsConfig(((frame[2] >> 6) & 3) + 1, (frame[2] >> 2) & 0xF, ((frame[2] & 1) << 2) | (frame[3] >> 6))
 
 
+def asc_config(asc: bytes) -> AdtsConfig | None:
+    """From a stream's description (the same two bytes as AdtsConfig.asc), or None: not a kind that every phone plays."""
+    bits = int.from_bytes(asc[:2], "big") if len(asc) >= 2 else 0
+    found = AdtsConfig(bits >> 11, bits >> 7 & 15, bits >> 3 & 15)
+    return found if 1 <= found.object_type <= 4 and found.rate_index < len(ADTS_RATES) else None
+
+
 def adts_payload(frame: bytes) -> bytes:
     if len(frame) < 7 or frame[0] != 0xFF:
         return b""
@@ -321,6 +328,7 @@ class Muxer:
 
     def __init__(self, codec: str, params: dict[int, bytes], audio: AdtsConfig | None) -> None:
         self.codec_name = codec
+        self.params = params
         self.audio = audio
         if codec == "H264":
             sps, pps = params.get(7), params.get(8)
@@ -508,6 +516,41 @@ class Muxer:
         media_header = full_box(b"vmhd", 0, 1, bytes(8)) if video else full_box(b"smhd", 0, 0, bytes(4))
         dinf = box(b"dinf", full_box(b"dref", 0, 0, struct.pack(">I", 1), full_box(b"url ", 0, 1)))
         return box(b"trak", tkhd, box(b"mdia", mdhd, hdlr, box(b"minf", media_header, dinf, box(b"stbl", *stbl))))
+
+
+# ── what was written, read again ──
+def head_muxer(head: bytes) -> Muxer:
+    """One like the one whose init_segment() this is."""
+    params: dict[int, bytes] = {}
+    if (i := head.find(b"avcC")) >= 0:
+        codec, at, lists = "H264", i + 9, [(7, 31), (8, 255)]  # (NAL type, which bits of the next byte count them)
+    else:
+        codec, at, lists = "H265", head.index(b"hvcC") + 27, [(None, 0)] * head[head.index(b"hvcC") + 26]
+    for kind, bits in lists:
+        if kind is None:  # H.265: the type, and two bytes that count them
+            kind, n, at = head[at] & 63, int.from_bytes(head[at + 1 : at + 3], "big"), at + 3
+        else:
+            n, at = head[at] & bits, at + 1
+        for _ in range(n):
+            size = int.from_bytes(head[at : at + 2], "big")
+            params[kind] = head[at + 2 : at + 2 + size]
+            at += 2 + size
+    sound = head.find(b"esds")
+    return Muxer(codec, params, asc_config(head[head.index(b"\x05\x80\x80\x80\x02", sound) + 5 :]) if sound >= 0 else None)
+
+
+def fragment_tracks(moof: bytes) -> list[tuple[int, int, list[tuple[int, ...]]]]:
+    """Of a fragment() (its moof is enough), the picture's, then the sound's: when it begins, where its data does, and (duration, size, flags)
+    of its samples; a piece of sound has no flags."""
+    out, i = [], 0
+    while (i := moof.find(b"tfdt", i)) >= 0:
+        begins = int.from_bytes(moof[i + 8 : i + 16], "big")
+        i = moof.index(b"trun", i)
+        n, data = struct.unpack_from(">Ii", moof, i + 8)
+        form = struct.Struct(">III" if moof[i + 6] & 4 else ">II")
+        out.append((begins, data, list(form.iter_unpack(moof[i + 16 : i + 16 + n * form.size]))))
+        i += 16 + n * form.size
+    return out
 
 
 def _u32s(values: list[int]) -> bytes:

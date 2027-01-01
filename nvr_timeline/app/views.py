@@ -614,8 +614,8 @@ class Views:
         self.recorders: dict[str, Recorder] = {}
 
     def use(self, cameras: list[Camera]) -> None:
-        """These are the cameras now."""
-        cams = {c.id: c for c in cameras if c.channel is None}
+        """These are the cameras now. (What is recorded around the clock needs nothing of this.)"""
+        cams = {c.id: c for c in cameras if c.records is None}
         for cid in [i for i, r in self.recorders.items() if cams.get(i) != r.cam]:
             self.recorders.pop(cid).stop_event.set()
         for cid, cam in cams.items():

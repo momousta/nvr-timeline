@@ -25,7 +25,7 @@ configuration:
     description: "After the first start, the time track and the list of what the cameras saw are filled in from the recorder, this many days back. A day takes about 4 minutes per camera. 0: it begins now."
   videos_gb:
     name: Room for videos (GB)
-    description: "For cameras that aren't the recorder's, from Home Assistant with Ring-MQTT or from your own go2rtc: how much their videos may take here. When there are too many, what somebody only watched live goes first, then the oldest. The recorder's own recordings stay on the recorder."
+    description: "For cameras that aren't the recorder's, from Home Assistant with Ring-MQTT or from your own go2rtc: how much their videos may take here. When there are too many, what somebody only watched live goes first, then the oldest. The recorder's own recordings stay on the recorder, and what this app records around the clock (record_days) doesn't count."
   cameras:
     name: Single cameras
     description: "Not needed. For a camera that hangs on its side (rotate), needs another name, or shouldn't be on the page (hidden). The channel is its number on the recorder, from 1. For everything else see the documentation, \"Together with what you have\"."

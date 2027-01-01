@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.0 (2027-01-01)
+
+- **A camera that no recorder records can be recorded here, around the clock:** `record_days` under *Single cameras*, for one from your own
+  go2rtc. Every moment of those days plays and can be downloaded, and its time track has a picture every 10 seconds, all from that one
+  stream. It is stored as the camera sends it: 1 Mbit/s is 11 GB a day.
+
 ## 0.9.2 (2026-12-30)
 
 - **Recordings on an iPhone** play with the same player as everywhere else now. Apple's own, used there until now, is only the second way: on iOS 27

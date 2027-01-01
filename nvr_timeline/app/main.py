@@ -35,6 +35,7 @@ from server import Server  # noqa: E402
 from settings import Settings  # noqa: E402
 from shots import Shots  # noqa: E402
 from streams import Own, Streams  # noqa: E402
+from tapes import Tapes  # noqa: E402
 from talk import TalkManager  # noqa: E402
 from timeline import Timeline  # noqa: E402
 from views import Views  # noqa: E402
@@ -78,7 +79,9 @@ async def look(server: Server, nvr: NvrClient, streams: Streams, controls: Contr
         of_recorder = [c for c in cameras if c.channel is not None]
         await streams.use(cameras)
         server.cameras, controls.cameras = cameras, of_recorder
-        server.cutter.rotations = {c.channel: c.rotate for c in of_recorder if c.rotate}
+        server.cutter.rotations = {c.records: c.rotate for c in cameras if c.rotate and c.records is not None}
+        if server.tapes:
+            server.tapes.use(cameras)
         events.use(of_recorder)
         if timeline.on:
             server.views.use(cameras)
@@ -138,8 +141,9 @@ async def run() -> None:
     await nvr.start()
     streams, controls, exports = Streams(credentials, Own(options)), Controls(nvr, credentials), Exports(EXPORTS)
     exports.clear()
-    players = Players(nvr, lambda rec: ReplayJob(rec, credentials, credentials().bc_port, nvr.cached_offset()))
-    cutter = Cutter(nvr, credentials, exports, {}, lambda name: player_clock(players, name))
+    tapes = Tapes(PICTURES / "r", streams.rtsp)
+    players = Players(nvr, lambda rec: tapes.job(rec) if isinstance(rec.channel, str) else ReplayJob(rec, credentials, credentials().bc_port, nvr.cached_offset()), tapes)
+    cutter = Cutter(nvr, credentials, exports, {}, lambda name: player_clock(players, name), tapes)
     keep = options.get("keep_days")
     past = options.get("past_days")
     keep, past = 30 if keep is None else int(keep), 7 if past is None else int(past)
@@ -163,12 +167,12 @@ async def run() -> None:
     others.keeper.on_moved = alerts.happened
     await home.start()
     await alerts.listen()  # to its buttons already: a doorbell's messages don't wait for the recorder
-    server = Server(VERSION, STATIC, nvr, streams, controls, TalkManager(credentials), exports, timeline, events, players, cutter, others, alerts, FirstStart(home, options, nvr), options, views, frames)
+    server = Server(VERSION, STATIC, nvr, streams, controls, TalkManager(credentials), exports, timeline, events, players, cutter, others, alerts, FirstStart(home, options, nvr), options, views, frames, tapes)
     runner = web.AppRunner(server.app(), access_log=None, shutdown_timeout=3)
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", PORT).start()
     _LOGGER.info("NVR Timeline %s", VERSION)
-    tasks = [asyncio.create_task(look(server, nvr, streams, controls, timeline, events, options)), asyncio.create_task(players.run())]
+    tasks = [asyncio.create_task(look(server, nvr, streams, controls, timeline, events, options)), asyncio.create_task(players.run()), asyncio.create_task(tapes.run())]
 
     stop = asyncio.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -180,6 +184,7 @@ async def run() -> None:
     await alerts.close()
     if files:
         files.close()
+    await asyncio.to_thread(tapes.close)
     await asyncio.to_thread(views.close)
     await asyncio.sleep(0)  # (what they have just made goes to the keeper)
     await others.close()

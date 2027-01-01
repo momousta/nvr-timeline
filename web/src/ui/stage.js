@@ -260,9 +260,14 @@ export class HcStage extends LitElement {
     this.redraw(this.head.moving);
   }
 
+  /** There is at most a video of an event here. */
+  get _films() {
+    return this.head.live ? !!this.camera.film : this.house.films(this.camera.id, this.head.now());
+  }
+
   /** Play the recording from a moment (the big view, at rest): the recorder's, or a video the app has made. */
   play(ms, quality) {
-    const Kind = this.camera.film ? Film : Recording;
+    const Kind = this.camera.film || this.house.films(this.camera.id, ms) ? Film : Recording;
     if (this.rec && this.rec.constructor !== Kind) this.rec.stop();
     this._players ||= new Map();
     if (!this._players.has(Kind)) this._players.set(Kind, new Kind(this.renderRoot.querySelector("video.rec"), () => {
@@ -345,7 +350,8 @@ export class HcStage extends LitElement {
   _draw() {
     const c = this.renderRoot?.querySelector("canvas");
     if (!c?.width || !this.camera || !this.house?.live || !this.head) return;
-    const { id: cam, film, other, past } = this.camera;
+    const { id: cam, other, past } = this.camera;
+    const film = this._films;
     if (film && (this.head.live || !past)) return this._drawLast(c);
     const { frames } = this.house;
     const t = this.head.now() / 1000;
@@ -447,7 +453,7 @@ export class HcStage extends LitElement {
   shot() {
     const video = this._rec !== "idle" && this.rec?.status ? this.renderRoot.querySelector("video.rec") : this.live?.state === "playing" && this.head.live ? this.renderRoot.querySelector("video.live") : null;
     if (!video) {
-      const p = this.camera.film ? !this.head.live && this._before(this.head.now() / 1000) : this.house.frames.pick(this.camera.id, this.head.now() / 1000);
+      const p = this._films ? !this.head.live && this._before(this.head.now() / 1000) : this.house.frames.pick(this.camera.id, this.head.now() / 1000);
       if (!p) return null;
       const canvas = Object.assign(document.createElement("canvas"), { width: p.sw, height: p.sh });
       drawCut(canvas.getContext("2d"), p, 0, 0, p.sw, p.sh);

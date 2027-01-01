@@ -124,7 +124,7 @@ def test_what_can_t_be_played_says_why(tmp_path, monkeypatch):
 
     async def main():
         async with Rig(tmp_path) as rig:
-            assert await rig.play(A - 3_600_000) == (404, {"error": "no_recording", "message": "The recorder has no recording of this moment"})
+            assert await rig.play(A - 3_600_000) == (404, {"error": "no_recording", "message": "There is no recording of this moment"})
             assert (await rig.play(A, channel=9))[0] == (await rig.play(A, stream="ext"))[0] == 400
             assert (await rig.client.get("/hls/1-6-0-01260919999999-00000/index.m3u8")).status == 502
             rig.bc.deaf = 1  # a recorder that is stuck for a moment answers the second time

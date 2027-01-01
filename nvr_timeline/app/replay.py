@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
+import hls
 from baichuan import BcClient, BcError, Replay
 from bcmedia import AudioFrame, BcMediaParser, InfoFrame, VideoFrame
 from fmp4mux import AAC_FRAME, AudioSample, Muxer, MuxError, VideoSample, adts_config, adts_payload, sample_data
@@ -207,6 +208,9 @@ class ReplayJob:
             if span.start_ms <= from_ms <= span.end_ms:
                 return int(self.duration_s * 1000) if span.eof else span.end_ms
         return from_ms
+
+    def plan(self) -> list[tuple[str, float]]:
+        return hls.plan(self.duration_s, self.grid_s)
 
     def status(self, target_s: float | None = None) -> dict:
         out = {

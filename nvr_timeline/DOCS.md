@@ -167,6 +167,8 @@ WebRTC does. go2rtc has to have its usual ports, 1984 and 8554, and WebRTC has t
 | `channel` | The camera's number on the recorder, from 1. Without it, the camera is only in your go2rtc |
 | `stream`, `stream_high` | Its streams there: Low and High |
 | `stream_h264` | For a camera whose `stream` is H.265 (Ring): the same as H.264, for devices that can't show H.265 |
+| `record_days` | For a camera without `channel`: it is recorded here around the clock, and that many days are kept (below) |
+| `stream_record` | The stream that is recorded. Without it: `stream_high`, or else `stream` |
 | `id` | Lower-case letters, digits and `_`. Its pictures are kept under this name: choose it before the first ones |
 | `name`, `rotate`, `hidden` | As above |
 | `sleeps` | Live only when somebody opens it: for a camera without `channel`, a Ring camera for example. (Those of the recorder are always read) |
@@ -180,6 +182,17 @@ wherever that is, with date and time on it, and kept like the videos of a Ring c
 reads such a stream all day counts as somebody, too. For the date and time the video is encoded once more: that takes a part of one core
 as long as somebody watches.
 
+**Recorded around the clock** (`record_days`). A camera that isn't on the recorder gets recordings like those that are: every moment plays, a
+part can be downloaded, and the time track has a picture every 10 seconds. What the camera sends is stored as it is. So it takes hardly any
+computing, but room on Home Assistant's disk: a stream of 1 Mbit/s is 11 GB a day.
+
+- The video has to be H.264 or H.265 without B-frames, as nearly every camera sends it, and the sound AAC; any other sound is left out. The
+  camera sends all day then: not for one on a battery.
+- The files are in this app's own folder, an ordinary MP4 for every hour, and never in a backup. When the disk has less than 5 GB left, the
+  oldest go early.
+- With fewer days, what is older goes within ten minutes. When a camera isn't recorded any more, its last week stays until it is a week old.
+- Everybody who can open the page can watch them.
+
 **Photos and clips of your own automations** (`clips`). They are the list of what happened then, and the recorder isn't asked for its own.
 The app reads them in `media/snapshots/<id>/`, and only reads:
 
@@ -187,7 +200,7 @@ The app reads them in `media/snapshots/<id>/`, and only reads:
   a word like `person`, `car`, `dog`, `motion`, `visitor`, `light_on`, `front_door_opened`.
 - `person_20261227_131415.txt`: who or what it was, for the list: `2 people`.
 - `snapshot_...` and `hourly_...` are no events. A camera without `channel` gets its time track from them and from the videos, and from
-  `media/snapshots/_stills/<id>.jpg`, which may be saved over again and again.
+  `media/snapshots/_stills/<id>.jpg`, which may be saved over again and again. (Not one with `record_days`: its recording has them.)
 
 **Alerts of your own.** If there is a `timer.<id>` for a camera, the bell starts and stops that timer: let your automations stay quiet while
 it runs. The app's own alerts can stay off.
@@ -210,7 +223,7 @@ name, from Home Assistant or another app: `http://d1fb3b45-nvr-timeline:8099`. N
 | The recorder's address, User, Password | As typed on the page at the first start. After a change here, restart the app | |
 | Days of pictures | How long the time track goes back. 0: no time track | `30` |
 | Days to fill in | After the first start, this many days come from the recorder's recordings. 0: it begins now | `7` |
-| Room for videos (GB) | Only for cameras that aren't the recorder's: from Home Assistant with Ring-MQTT, or from your own go2rtc. The recorder keeps its own recordings | `5` |
+| Room for videos (GB) | Only for cameras that aren't the recorder's: from Home Assistant with Ring-MQTT, or from your own go2rtc. The recorder keeps its own recordings, and those of `record_days` don't count | `5` |
 | Ask over https, Port, Media port | Only when they aren't the usual ones (80 or 443, and 9000). The first two are set by themselves | |
 | Single cameras | Not needed. For a camera that hangs on its side (`rotate`), needs another name, or shouldn't be on the page (`hidden`). `channel` is its number on the recorder, from 1 | `channel: 2`, `rotate: 90` |
 | Your own go2rtc, Photos and clips, Script for the sirens, Token | *Together with what you have*, above | |

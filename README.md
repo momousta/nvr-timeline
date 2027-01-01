@@ -16,7 +16,8 @@ fork it and build on it.
 - **Back through time:** one slide, up to 30 days.
 - **Recordings** play from any moment, straight from the recorder. A part of them can be downloaded as one file.
 - **People, cars, animals and who rang** are marks on the time track and a list with pictures: the recorder's own detections.
-- **Other cameras** that Home Assistant shows live, a Ring doorbell for example, stand beside the recorder's.
+- **Other cameras** that Home Assistant shows live, a Ring doorbell for example, stand beside the recorder's. One from a go2rtc of your own can
+  be recorded around the clock, too.
 - **A Ring camera's past**, kept at your home: pictures for the time track, and a video when somebody rings, when something moves, and
   of what somebody watches live.
 - **Answer:** when somebody rings, the phones you chose are called. One tap opens the door's picture with sound and microphone.
@@ -58,7 +59,7 @@ fork it and build on it.
   disarm anything with that key. (The app itself uses it for the cameras you added, the phones you chose and the first start.)
 - Of Home Assistant's folders it has one of its own in *Media*, for the pictures of those messages, and may read one more,
   `media/snapshots`, for the clips of your own automations. Home Assistant's security rating for it is the highest (8).
-- It keeps pictures of all cameras, and videos of those that aren't on the recorder, on Home Assistant's disk. Everybody who can open the page sees them.
+- It keeps pictures of all cameras, and videos of those that aren't on the recorder (all day, where you ask for that), on Home Assistant's disk. Everybody who can open the page sees them.
 - Its page reads the user's language and how they like times written from Home Assistant, and shows the cameras added from there,
   with their lights and sirens, what the Reolink integration there has of the recorder's, and what you name in the options (a script for the
   sirens, for example). For an administrator it also asks whether two-way audio is on, and switches it on when he taps that.

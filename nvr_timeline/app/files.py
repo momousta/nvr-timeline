@@ -5,7 +5,8 @@ media/snapshots/<camera>/<what>_<YYYYMMDD>_<HHMMSS>.gif, .mp4, .jpg or _snapshot
 that beginning says who or what it was ("2 people"). This app only reads there.
 
 What is saved on a schedule (snapshot_..., hourly_...) isn't an event. Of a camera without a recorder every one of these photos and videos
-is also a picture for the time track, and so is _stills/<camera>.jpg, which may be saved over again and again.
+is also a picture for the time track, and so is _stills/<camera>.jpg, which may be saved over again and again. (Unless this app records it:
+then they all come from there.)
 """
 
 from __future__ import annotations
@@ -206,7 +207,7 @@ class Files:
 
     # ── pictures for the time track, of cameras that nobody records ──
     def _stills(self) -> None:
-        asleep = [c for c in self.cams if c.channel is None]
+        asleep = [c for c in self.cams if c.records is None]
         for work in (self._latest, self._photos):
             for cam in asleep:
                 work(cam)

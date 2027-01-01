@@ -127,7 +127,7 @@ export class House {
     quiet.clear();
     if (d.clips) for (const type of ["light", "motion"]) quiet.add(type);
     forgetBut(this.others);
-    this._ours = d.cameras.map((c) => ({ ...c, past: true, film: c.nvr === null }));
+    this._ours = d.cameras.map((c) => ({ ...c, past: true, film: c.nvr === null && !c.records }));
     this._all = "";
     await this._join();
     this.frames.setCameras([...d.cameras, ...Object.entries(this.kept).map(([id, { cells }]) => ({ id, cells }))], d.levels, d.fine);
@@ -196,6 +196,12 @@ export class House {
     return (this.live?.asking || []).some((d) => d >= Math.floor(from / 1000 / DAY) && d <= Math.floor(to / 1000 / DAY));
   }
 
+  /** All that this camera has of a moment (ms) is a video of an event, if any: nobody records it, or the app does since later. */
+  films(cam, ms) {
+    const c = this.byId.get(cam);
+    return !!c && (c.film || (c.nvr === null && ms < (this.live?.tapes?.[cam] ?? Infinity)));
+  }
+
   /** A camera's events between two moments (ms), oldest first. */
   eventsBetween(cam, from, to) {
     const out = [];
@@ -216,8 +222,8 @@ export class House {
   _parse(byCam) {
     const out = {};
     for (const [cam, list] of Object.entries(byCam)) {
-      const film = cam.includes(".") || this.byId.get(cam)?.film;
       out[cam] = list.map(([t, kind, s, begins = 0, name = "", files = ""]) => {
+        const film = cam.includes(".") || this.films(cam, t * 1000);
         const e = { cam, t: t * 1000, kind, s, name, files, id: `${cam}/${kind}_${t}` };
         return film ? { ...e, s: s && Math.max(1, begins + s), video: s ? { from: e.t + begins * 1000, to: e.t + (begins + s) * 1000 } : null } : e;
       });

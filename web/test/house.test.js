@@ -69,6 +69,18 @@ test("the user's own files: a name, the quiet ones only when asked for, and link
   assert.deepEqual([h.camera("front-door").name, parseLink("?answer=1"), parseLink("?x=1"), cleanUrl("http://ha/d/front-door?answer=1&x=1")], ["Door", { answer: true }, null, "/d/front-door?x=1"]);
 });
 
+test("a camera that the app records has recordings since then, and before that only its videos", async () => {
+  const PORCH = { id: "porch", name: "Porch", nvr: null, records: "porch", cells: { 2: [512, 288, 3] } };
+  const files = { "cameras.json": { levels: {}, fine: [], can: {}, clips: true, cameras: [DOOR, PORCH, YARD] },
+    "live.json": { now: Date.now() / 1000, day: DAY, coverage: {}, i: {}, e: { [DAY]: "1" }, tapes: { porch: (T0 + 500) * 1000 } },
+    [`e/${DAY}.json`]: { porch: [[T0 + 100, "person", 20, 0, "", "jv"], [T0 + 900, "person", 20, 0, "", "jv"]] } };
+  const h = new House({ base: "/b/", fetchFn: async (url) => ({ ok: true, json: async () => files[url.slice(3).split("?")[0]] || {} }) });
+  await h.poll();
+  const [before, after] = h.eventsBetween("porch", T0 * 1000, (T0 + 1000) * 1000);
+  assert.deepEqual([h.camera("porch").film, before.video, after.video], [false, { from: (T0 + 100) * 1000, to: (T0 + 120) * 1000 }, undefined]);
+  assert.deepEqual(["porch", "front_door", "ch0", "nobody"].map((id) => [T0 + 499, T0 + 500].map((s) => h.films(id, s * 1000))), [[true, false], [true, true], [false, false], [false, false]]);
+  assert.equal(h.videoAt("porch", (T0 + 110) * 1000).id, before.id);
+});
 test("the user's own timers snooze, and their script sounds the sirens", async (t) => {
   t.after(() => host.borrow([]));
   const asked = [];

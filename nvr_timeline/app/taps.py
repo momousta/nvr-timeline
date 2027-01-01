@@ -17,7 +17,7 @@ from dataclasses import dataclass
 
 import av
 from av.video.reformatter import Interpolation
-from PIL import Image
+from PIL import Image, ImageOps
 
 from discover import Camera
 from sheets import Store
@@ -28,6 +28,7 @@ OPEN_TIMEOUT_S = 20.0
 READ_TIMEOUT_S = 12.0
 RETRY_S = (2, 4, 8, 15, 30)
 BUFFER_S = 30.0
+OTHER_SHAPE = 0.1  # (a cell is whole blocks of 16 pixels, so it never has quite the camera's shape)
 TURN = {90: Image.Transpose.ROTATE_270, 180: Image.Transpose.ROTATE_180, 270: Image.Transpose.ROTATE_90}
 
 
@@ -58,9 +59,12 @@ class KeyDecoder:
 
 
 def upright(frame: av.VideoFrame, cell: tuple[int, int], rotate: int) -> Image.Image:
-    """The frame in the camera's cell size, standing upright."""
+    """The frame in the camera's cell size, standing upright. One of another shape (only the options know that camera) loses its edges."""
     w, h = (cell[1], cell[0]) if rotate in (90, 270) else cell
-    img = frame.reformat(width=w, height=h, format="rgb24", interpolation=Interpolation.AREA).to_image()
+    if abs(frame.width * h / (frame.height * w) - 1) > OTHER_SHAPE:
+        img = ImageOps.fit(frame.to_image(), (w, h))
+    else:
+        img = frame.reformat(width=w, height=h, format="rgb24", interpolation=Interpolation.AREA).to_image()
     return img.transpose(TURN[rotate]) if rotate else img
 
 

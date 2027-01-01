@@ -1,4 +1,4 @@
-"""HLS of one recording: a playlist on a fixed grid, longer than any group of pictures, so that no cell of it is empty. A
+"""HLS of one recording. The recorder's has a playlist on a fixed grid, longer than any group of pictures, so that no cell of it is empty. A
 segment's name says what it holds: t<start>-<end>.m4s, in ms of the recording ("end": to its end)."""
 
 from __future__ import annotations
@@ -21,8 +21,7 @@ def plan(duration_s: float, grid_s: float) -> list[tuple[str, float]]:
     return [*out, (f"t{t}-end.m4s", max(0.5, (end - t) / 1000))]
 
 
-def playlist(duration_s: float, grid_s: float, query: str, start_s: float | None) -> str:
-    segments = plan(duration_s, grid_s)
+def playlist(segments: list[tuple[str, float]], query: str, start_s: float | None) -> str:
     lines = [
         "#EXTM3U", "#EXT-X-VERSION:7", f"#EXT-X-TARGETDURATION:{math.ceil(max(s for _, s in segments))}", "#EXT-X-MEDIA-SEQUENCE:0",
         "#EXT-X-PLAYLIST-TYPE:VOD", "#EXT-X-INDEPENDENT-SEGMENTS",

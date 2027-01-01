@@ -46,6 +46,8 @@ class Camera:
     h265: bool = True  # High is
     uid: str = ""  # of a camera that also works without a recorder: Home Assistant names its entities by it
     sleeps: bool = False  # live only when somebody opens it: looking at it wakes it up
+    record: str = ""  # the stream of the user's own go2rtc that this app records (tapes.py),
+    record_days: int = 0  # and for how long it keeps that. 0: it doesn't
     entities: dict = field(default_factory=dict)  # Home Assistant's, from the options: "light", "siren", "visitor", "motion"
 
     @property
@@ -54,13 +56,23 @@ class Camera:
         w, h = cell_for(*self.low)
         return (h, w) if self.rotate in (90, 270) else (w, h)
 
+    @property
+    def records(self) -> int | str | None:
+        """How its recordings are asked for: by its channel, or by its id when this app has made them. None: there are none."""
+        return self.channel if self.channel is not None else self.id if self.record_days else None
+
+    @property
+    def tap(self) -> str:
+        """What this app calls the stream that it reads around the clock (streams.py)."""
+        return f"{self.id}_rec" if self.record_days else self.id
+
     def public(self, there: dict | None = None) -> dict:
         """`there`: what Home Assistant has of it, by its own Reolink integration (reolink_there)."""
         w, h = self.cell
         ours = {k: f"nvr.{k}.{self.id}" for k in (*self.detects, *(k for k in ("light", "siren") if getattr(self, k)))}  # (controls.py)
         does = ours | (there or {}) | self.entities
         return {
-            "id": self.id, "name": self.name, "nvr": self.channel, "online": self.online, "wide": w / h >= WIDE, "hidden": self.hidden, "rotate": self.rotate,
+            "id": self.id, "name": self.name, "nvr": self.channel, "records": self.records, "online": self.online, "wide": w / h >= WIDE, "hidden": self.hidden, "rotate": self.rotate,
             "live": self.id, "hd": f"{self.id}_hd" if self.channel is not None or self.own[1] else "", "alt": f"{self.id}_alt" if self.own[2] else "",
             "rtc": bool(self.own[0]), "h265": self.h265, "talk": self.talk, "zoom": self.zoom, "battery": self.sleeps, "light": does.pop("light", ""), "siren": does.pop("siren", ""), "detect": does,
         }  # fmt: skip
@@ -128,6 +140,7 @@ def arranged(cameras: list[Camera], options: dict) -> list[Camera]:
         place[cid] = n
         cameras = [*cameras, Camera(
             cid, None, str(c.get("name") or "").strip() or cid.replace("_", " ").capitalize(), True, OTHER_SIZE, OTHER_SIZE, "", "", talk=bool(c.get("talk")), h265=False, **_wished(c),
+            record_days=int(c.get("record_days") or 0), record=next(str(c[k]) for k in ("stream_record", "stream_high", "stream") if c.get(k)),
         )]  # fmt: skip
     if all(c.id in place for c in cameras):
         return sorted(cameras, key=lambda c: place[c.id])
