@@ -10,8 +10,9 @@ from sheets import write_atomic
 
 # shapes: the size of their pictures on the time track; motion: whether a movement makes a video, where that was chosen;
 # alerts: camera -> what of it is told to the phones; snoozed: camera -> until when it isn't (epoch s);
-# sent: [day, how many messages about alerts each phone got on it]; ai: which of Home Assistant's names who is seen (names.py), or none
-NEW = {"ai": "", "others": [], "phones": [], "shapes": {}, "motion": {}, "alerts": {}, "snoozed": {}, "sent": [0, 0]}
+# sent: [day, how many messages about alerts each phone got on it]; ai: which of Home Assistant's names who is seen (names.py), or none;
+# indoor: the cameras that are indoors; where: whose events the page of all cameras shows (WHERE in server.py)
+NEW = {"indoor": [], "where": "outdoor", "ai": "", "others": [], "phones": [], "shapes": {}, "motion": {}, "alerts": {}, "snoozed": {}, "sent": [0, 0]}
 
 
 class Settings:

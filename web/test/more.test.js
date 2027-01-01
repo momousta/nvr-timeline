@@ -26,8 +26,10 @@ const ha = () => ({
 });
 const around = (hass) => (globalThis.window = { parent: { document: { querySelector: () => ({ hass }) } } });
 
-test("offered are the cameras Home Assistant shows live, without the recorder's own", async () => {
+test("offered are the cameras Home Assistant shows live, without the recorder's own and those of the user's go2rtc", async () => {
   assert.deepEqual(await offered(ha()), [{ id: "camera.door_live_view", name: "Door" }, { id: "camera.gate_live_view", name: "Side gate" }]);
+  const own = [{ id: "door_live_view", name: "Porch" }, { id: "side", name: "Side gate", hidden: true }];
+  assert.deepEqual([await offered(ha(), own), await offered(ha(), own, ["camera.gate_live_view"])], [[], [{ id: "camera.gate_live_view", name: "Side gate" }]]); // (one that was added can still be taken off)
 });
 
 test("one of them brings what belongs to its device", async () => {

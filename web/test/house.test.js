@@ -81,6 +81,15 @@ test("a camera that the app records has recordings since then, and before that o
   assert.deepEqual(["porch", "front_door", "ch0", "nobody"].map((id) => [T0 + 499, T0 + 500].map((s) => h.films(id, s * 1000))), [[true, false], [true, true], [false, false], [false, false]]);
   assert.equal(h.videoAt("porch", (T0 + 110) * 1000).id, before.id);
 });
+test("the page of all cameras shows the events of the outdoor ones, the indoor ones or both", async () => {
+  const cams = ["a", "b", "c"].map((id, n) => ({ id, name: id, nvr: n, cells: { 2: [448, 256, 3] } }));
+  const told = async (more) => (await house({ cameras: { cameras: cams, ...more } })).told.map((c) => c.id).join("");
+  assert.deepEqual([await told({}), await told({ indoor: ["b"] }), await told({ indoor: ["b"], where: "indoor" }), await told({ indoor: ["b"], where: "both" })], ["abc", "ac", "b", "abc"]);
+  assert.deepEqual([await told({ indoor: ["gone"], where: "indoor" }), await told({ indoor: ["a", "b", "c"] })], ["abc", "abc"]); // nothing to choose from: all
+  const h = await house({ cameras: { cameras: [...cams, { ...cams[0], id: "d", hidden: true }], indoor: ["d"] } });
+  assert.deepEqual([h.mixed, h.told.length, h.recorded.length], [false, 3, 3]); // (an indoor camera that isn't on this page)
+});
+
 test("the user's own timers snooze, and their script sounds the sirens", async (t) => {
   t.after(() => host.borrow([]));
   const asked = [];

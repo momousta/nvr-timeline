@@ -1,6 +1,7 @@
 """What this app records itself: written as it comes, played and saved like the recorder's, and deleted in time."""
 
 import asyncio
+import contextlib
 import io
 import os
 import sys
@@ -166,8 +167,68 @@ def test_a_picture_of_another_shape_is_cut_not_squeezed():
 def test_a_camera_s_clock():
     clock = Clock()
     assert [clock.at(5.0, 1000.0), clock.at(5.1, 1000.4), clock.at(5.2, 1000.15)] == pytest.approx([1000.0, 1000.1, 1000.15], abs=1e-3)  # (the least delay)
-    with pytest.raises(ConnectionError):
-        clock.at(900.0, 1000.3)
+    for t, now in ((900.0, 1000.3), (4.0, 1000.3)):  # it began anew: far ahead of its time, or a little earlier than before
+        with pytest.raises(tapes_module.Anew):
+            clock.at(t, now)
+    assert clock.at(20.2, 1015.2) == pytest.approx(1015.15, abs=0.1)  # a hole of 15 s
+    assert clock.at(20.3, 1030.0) == pytest.approx(1015.25, abs=0.1)  # one that comes late is that old
+    for t, now in ((20.4, 1036.0), (20.4, 1000.0)):  # the next ones, but late for too long, or too early: that isn't a new stream
+        with pytest.raises(ConnectionError):
+            clock.at(t, now)
+
+
+def read(runs, tmp_path, monkeypatch) -> None:
+    """The recorder reads one connection, on which this comes: [(when, the first time of the pictures, or None: there are none, and of the sound,
+    for how long if not for 5 s)]"""
+    packets, asc = sent(5.0)
+    now = [runs[0][0]]
+    monkeypatch.setattr(tapes_module.time, "time", lambda: now[0])
+
+    class Packet(bytes):
+        dts, time_base = None, 1
+
+    def stream():
+        for first, pictures, sounds, *seconds in runs:
+            for picture, t, key, data in packets:
+                if picture and pictures is None or seconds and t >= seconds[0]:
+                    continue
+                p = Packet(data)
+                p.size, p.pts, p.is_keyframe, p.stream = len(data), t + (pictures if picture else sounds), key, SimpleNamespace(index=0 if picture else 1)
+                now[0] = first + t
+                yield p
+
+    codec = lambda name, extra: SimpleNamespace(name=name, extradata=extra)  # noqa: E731
+    source = SimpleNamespace(streams=SimpleNamespace(video=[SimpleNamespace(index=0, codec_context=codec("h264", b""))], audio=[SimpleNamespace(index=1, codec_context=codec("aac", asc))]), demux=stream)
+    monkeypatch.setattr(tapes_module.av, "open", lambda *a, **k: contextlib.nullcontext(source))
+    try:
+        tapes_module.Recorder(arranged([], {"cameras": [DOOR]})[0], "rtsp://x", tmp_path)._record()
+    finally:
+        monkeypatch.undo()
+
+
+def test_a_stream_that_begins_anew_goes_on_in_a_new_file(tmp_path, monkeypatch):
+    """go2rtc lost the camera and has called it again. To us it is the same connection, with times from anywhere."""
+    with pytest.raises(ConnectionError, match="ended"):  # only then
+        read([(HOUR + 10, 700.0, 900.0), (HOUR + 27, 3.0, 88_000.0), (HOUR + 40, 1.0, 5.0)], tmp_path, monkeypatch)
+    files = sorted(tmp_path.glob("*.mp4"))
+    assert [int(f.stem) / 1000 - HOUR for f in files] == pytest.approx([10, 27, 40], abs=0.1)
+    for f in files:
+        pictures, sound = shown(f.read_bytes())
+        assert pictures == pytest.approx([n / 10 for n in range(50)], abs=0.02) and sound == pytest.approx(5.0, abs=0.3)
+
+
+def test_a_camera_that_stood_still_goes_on_over_the_same_connection(tmp_path, monkeypatch):
+    """As one does it for 10 s: what was on its way comes late, the rest in time, and nothing of what was between."""
+    with pytest.raises(ConnectionError, match="ended"):
+        read([(HOUR + 10, 700.0, 900.0), (HOUR + 25.5, 705.0, 905.0, 0.05), (HOUR + 25.6, 715.6, 915.6)], tmp_path, monkeypatch)
+    files = sorted(tmp_path.glob("*.mp4"))
+    assert [int(f.stem) / 1000 - HOUR for f in files] == pytest.approx([10, 25.6], abs=0.1)
+    assert [len(shown(f.read_bytes())[0]) for f in files] == [51, 50]  # no picture stays for 10 s, and none is missing
+
+
+def test_when_only_its_sound_comes_back_the_camera_is_called_again(tmp_path, monkeypatch):
+    with pytest.raises(ConnectionError, match="only its sound"):
+        read([(HOUR + 10, 700.0, 900.0), *((HOUR + 20 + n * 5, None, 3.0 + n * 5) for n in range(6))], tmp_path, monkeypatch)
 
 
 def test_a_head_says_what_it_was_made_from():

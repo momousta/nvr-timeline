@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.11.0 (2027-01-01)
+
+- **Indoor cameras.** Any camera can be one: the last of the round buttons below the time track, **What to show**. What it sees shows in its own
+  view then, and no longer on the page of all cameras. Whose events that page shows is chosen there too: **Outdoor**, **Indoor** or **Both**.
+- **A recorded camera that stands still for some seconds, or whose stream breaks off for a moment** (`record_days`), goes on as soon as
+  something comes again. That took a few seconds more each time.
+- **Under *Cameras from Home Assistant*** the cameras of your own go2rtc aren't offered a second time any more, hidden ones included.
+- In go2rtc's list of who reads a stream, this app is `nvr-timeline` now wherever nobody watches: recording, pictures, alerts.
+
 ## 0.10.0 (2027-01-01)
 
 - **A camera that no recorder records can be recorded here, around the clock:** `record_days` under *Single cameras*, for one from your own

@@ -11,7 +11,7 @@ from typing import Callable, Iterator
 
 import av
 
-from taps import KeyDecoder
+from taps import OURS, KeyDecoder
 
 OPEN_S = 25.0  # the camera has to wake up first
 WHOLE_S = 15.0  # then so long for a whole picture
@@ -28,7 +28,7 @@ class Clip:
 
 def opened(url: str, timeout: tuple[float, float], **options: str):
     """A camera's stream. For half a second after its last reader has left, Ring-MQTT says there is none: then it is asked again."""
-    options = {"rtsp_transport": "tcp", **options}
+    options = {"rtsp_transport": "tcp", "user_agent": OURS, **options}
     try:
         return av.open(url, options=options, timeout=timeout)
     except av.error.HTTPNotFoundError:

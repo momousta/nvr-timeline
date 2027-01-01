@@ -41,11 +41,15 @@ function nameOf(hass, id) {
 /** A camera on a Reolink recorder, as Home Assistant's Reolink integration has it: it is here already. */
 const recorded = (hass, id) => hass.entities?.[id]?.platform === "reolink" && !!hass.devices?.[hass.entities[id].device_id]?.via_device_id;
 
-/** What can be added: [{ id, name }]. */
-export async function offered(hass) {
+/**
+ * What can be added, or was (`chosen`): [{ id, name }]. Not what Home Assistant has of the cameras that are here from the user's own
+ * go2rtc (`own`): the same name or id is the same camera.
+ */
+export async function offered(hass, own = [], chosen = []) {
+  const here = new Set(own.flatMap((c) => [c.name, `camera.${c.id}`]));
   const ids = Object.values(hass.states).filter(streams).map((s) => s.entity_id).filter((id) => !recorded(hass, id));
   const live = await Promise.all(ids.map(async (id) => (await ability(hass, id)).frontend_stream_types?.includes("web_rtc")));
-  return ids.filter((_, i) => live[i]).map((id) => ({ id, name: nameOf(hass, id) })).sort((a, b) => a.name.localeCompare(b.name));
+  return ids.filter((_, i) => live[i]).map((id) => ({ id, name: nameOf(hass, id) })).filter((c) => chosen.includes(c.id) || !(here.has(c.id) || here.has(c.name))).sort((a, b) => a.name.localeCompare(b.name));
 }
 
 /** One of them, as the view knows its cameras; null while Home Assistant doesn't have it. `kept`: what the app has of it (house.js). */

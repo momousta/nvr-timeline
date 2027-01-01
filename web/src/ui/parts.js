@@ -1,6 +1,6 @@
 /** Pieces the grid and the camera view share: the line above the track, the filter buttons, the list of events. */
 import { html, nothing } from "lit";
-import { mdiCalendarBlank, mdiCctv, mdiPause, mdiPlay, mdiRecordRec, mdiTune } from "@mdi/js";
+import { mdiCalendarBlank, mdiCctv, mdiHomeOutline, mdiPause, mdiPlay, mdiRecordRec, mdiTune } from "@mdi/js";
 
 import { around } from "../core/ha.js";
 import { eventThumb } from "../core/house.js";
@@ -55,6 +55,8 @@ export function chips(host, cameras) {
   </div>`;
 }
 
+const WHERE = { outdoor: "Outdoor", indoor: "Indoor", both: "Both" };
+
 /** What shows here, for good and on every device: opened by the last of the filter buttons. */
 export function chooser(host) {
   if (!host._choosing) return nothing;
@@ -62,7 +64,7 @@ export function chooser(host) {
   if (!host._offered) {
     host._offered = [];
     const hass = around();
-    if (hass) offered(hass).then((list) => {
+    if (hass) offered(hass, [...house.byId.values()].filter((c) => c.nvr === null), house.others).then((list) => {
       host._offered = list;
       host.requestUpdate();
     });
@@ -83,14 +85,26 @@ export function chooser(host) {
     host.filtersChanged();
     host.hass.post("api/show", { hidden: [...hidden] }).catch(() => host.house.poll());
   };
+  const place = (what) => {
+    Object.assign(house, what);
+    house.place();
+    host.filtersChanged();
+    host.hass.post("api/show", what.indoor ? { indoor: [...what.indoor] } : what).catch(() => house.poll());
+  };
+  const indoors = (id) => place({ indoor: new Set(house.indoor.has(id) ? [...house.indoor].filter((x) => x !== id) : [...house.indoor, id]) });
   const add = (id) => {
     house.others = house.others.includes(id) ? house.others.filter((x) => x !== id) : [...house.others, id];
     host.requestUpdate();
     host.hass.post("api/others", { cameras: house.others }).catch(() => {}).then(() => house.poll());
   };
   return html`<hc-sheet fixed label="What to show" @hc-close=${() => { host._choosing = false; host._offered = null; }}>
+    ${house.mixed ? html`<div class="seg" role="group" aria-label="Events of which cameras">${Object.entries(WHERE).map(([k, name]) => html`<button aria-pressed=${house.where === k} @click=${() => place({ where: k })}>${name}</button>`)}</div>
+      <p class="hint">Whose events the page of all cameras shows. A camera's own view always has them.</p>` : nothing}
     ${kinds.map((k) => html`<button class="kind" role="switch" aria-checked=${!hidden.has(k)} style="--c:${TYPES[k].color}" @click=${() => flip(k)}>${icon(TYPES[k].icon)}<span>${TYPES[k].name}</span><i></i></button>`)}
     <p class="hint">On the time track and in the list, for everybody who opens this page.</p>
+    ${house.cameras.length > 1 ? html`<h3>Indoor cameras</h3>
+      ${house.cameras.map(({ id, name }) => html`<button class="kind" role="switch" aria-checked=${house.indoor.has(id)} style="--c:#fff" @click=${() => indoors(id)}>${icon(mdiHomeOutline)}<span>${name}</span><i></i></button>`)}
+      <p class="hint">What they see shows in their own view, and on the page of all cameras only with Indoor or Both above.</p>` : nothing}
     ${host._offered.length ? html`<h3>Cameras from Home Assistant</h3>
       ${host._offered.map(({ id, name }) => html`<button class="kind" role="switch" aria-checked=${house.others.includes(id)} style="--c:#fff" @click=${() => add(id)}>${icon(mdiCctv)}<span>${name}</span><i></i></button>`)}
       <p class="hint">Live on this page too, a Ring doorbell for example. With Ring-MQTT it also has a past here.</p>` : nothing}

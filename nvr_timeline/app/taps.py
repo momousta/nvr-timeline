@@ -28,6 +28,7 @@ OPEN_TIMEOUT_S = 20.0
 READ_TIMEOUT_S = 12.0
 RETRY_S = (2, 4, 8, 15, 30)
 BUFFER_S = 30.0
+OURS = "nvr-timeline"  # this app's readers in go2rtc's list: nobody watches there
 OTHER_SHAPE = 0.1  # (a cell is whole blocks of 16 pixels, so it never has quite the camera's shape)
 TURN = {90: Image.Transpose.ROTATE_270, 180: Image.Transpose.ROTATE_180, 270: Image.Transpose.ROTATE_90}
 
@@ -101,7 +102,7 @@ class Tap(threading.Thread):
             self._stop_event.wait(RETRY_S[min(failures, len(RETRY_S)) - 1] if failures else 1)
 
     def _read(self) -> None:
-        options = {"rtsp_transport": "tcp", "analyzeduration": "1000000", "probesize": "1000000"}
+        options = {"rtsp_transport": "tcp", "user_agent": OURS, "analyzeduration": "1000000", "probesize": "1000000"}
         with av.open(self.url, options=options, timeout=(OPEN_TIMEOUT_S, READ_TIMEOUT_S)) as c:
             stream = c.streams.video[0]
             ctx = stream.codec_context

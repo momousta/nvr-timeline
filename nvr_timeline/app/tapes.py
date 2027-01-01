@@ -29,7 +29,7 @@ from fmp4mux import AAC_FRAME, VIDEO_TIMESCALE, AdtsConfig, AudioSample, Muxer, 
 from reolink import Recording, pick_recording
 from sheets import DAY
 from streams import told
-from views import OURS
+from taps import OURS
 
 _LOGGER = logging.getLogger("nvr_timeline.tapes")
 NAME = re.compile(r"([a-z0-9_]{1,40})\.(\d{10,14})")
@@ -39,7 +39,9 @@ OPEN_S, QUIET_S = 25.0, 12.0
 RETRY_S = (2, 4, 8, 15, 30)
 SEGMENT_MS = 2000  # a player gets at least this much at once
 DRIFT = 2e-4  # a camera's clock may run this much faster or slower than ours
-JUMP_S = 10.0  # its clock began anew
+JUMP_S, BACK_S = 10.0, 1.0  # a packet that much ahead of the newest one and not by the clock, or from so long before it: the stream began anew
+BEHIND_S = 20.0  # only for so long they may come later than that: some cameras stand still for 10 s, and then what was on its way comes first
+HOLE_S = 5.0  # between two pictures: there the file ends. The next ones may build on some that never came, and a player takes such a pause for a failure
 SLACK_S = 0.06  # sound this far off is where it belongs
 LATE_S = 1.0  # so much later than its picture a piece of it may come: what is missing longer is silence
 TIDY_S = 600.0
@@ -47,19 +49,28 @@ FORGOTTEN_DAYS = 7  # so long the recordings of a camera stay that isn't recorde
 LEAST_FREE = 5_000_000_000  # bytes that stay free on Home Assistant's disk: before that, the oldest go early
 
 
+class Anew(Exception):
+    """The times of a stream began anew: go2rtc had to call the camera again."""
+
+
 class Clock:
     """When the packets of a track were sent: the one with the least delay tells."""
 
     def __init__(self) -> None:
         self._zero = math.inf  # when the track's time 0 was
-        self._last = 0.0
+        self._last, self._newest, self._right = 0.0, -math.inf, 0.0  # right: when one last came in time
 
     def at(self, t: float, now: float) -> float:
         """`t`: a packet's time in the track (s), `now`: when it came. -> when it was sent (epoch s)"""
         zero = now - t
-        if self._zero != math.inf and abs(zero - self._zero) > JUMP_S:
-            raise ConnectionError("the camera's clock began anew")
-        self._zero, self._last = min(zero, self._zero + DRIFT * (now - self._last)), now
+        late = zero - self._zero if self._zero != math.inf else 0.0
+        if t < self._newest - BACK_S or abs(late) > JUMP_S and t > self._newest + JUMP_S:
+            raise Anew
+        if abs(late) <= JUMP_S:
+            self._right = now
+        elif late < 0 or now - self._right > BEHIND_S:  # it follows the one before, but its clock is wrong, or we can't keep up
+            raise ConnectionError("what it sends comes at the wrong time")
+        self._zero, self._last, self._newest = min(zero, self._zero + DRIFT * (now - self._last)), now, max(t, self._newest)
         return self._zero + t
 
 
@@ -207,7 +218,7 @@ class Recorder(threading.Thread):
                 raise ValueError(f"its video is {video.codec_context.name}, not H.264 or H.265")
             config = asc_config(sound.codec_context.extradata or b"") if sound else None
             writer = self.writer = Writer(self.folder, codec, config, sample_data(codec, video.codec_context.extradata or b"")[1])
-            clocks, shown, back = {s.index: Clock() for s in (video, sound) if s}, -math.inf, 0
+            clocks, shown, back, pictured = {s.index: Clock() for s in (video, sound) if s}, -math.inf, 0, time.time()
             _LOGGER.info("%s is being recorded%s", self.cam.name, "" if config else ", without sound")
             try:
                 for p in src.demux():
@@ -216,13 +227,23 @@ class Recorder(threading.Thread):
                     if not p.size or p.pts is None or p.stream.index not in clocks:
                         continue
                     t = float((p.pts if p.dts is None else p.dts) * p.time_base)
-                    at = clocks[p.stream.index].at(t, time.time())
+                    try:
+                        at = clocks[p.stream.index].at(t, now := time.time())
+                    except Anew:  # a new file begins with the next whole picture, over the same connection
+                        _LOGGER.info("%s: its stream began anew", self.cam.name)
+                        writer.close()
+                        clocks, shown, back = {i: Clock() for i in clocks}, -math.inf, 0
+                        at = clocks[p.stream.index].at(t, now)
                     if p.stream.index == video.index:
                         back = (0 if p.is_keyframe else back) + (p.pts < shown)  # (now and then a clock takes a small step back)
                         if back > 3:
                             raise ValueError("its video has B-frames, which can't be stored here. Perhaps the camera's settings have a profile without them (Baseline)")
-                        shown = p.pts
+                        if (p.pts - shown) * p.time_base > HOLE_S:
+                            writer.close()
+                        shown, pictured = p.pts, now
                         writer.picture(t, at, bool(p.is_keyframe), bytes(p))
+                    elif now - pictured > 2 * QUIET_S:  # (after a break the sound may be there first.) It came back with another kind of video, for
+                        raise ConnectionError("only its sound comes")  # example: only a new connection gets that
                     else:
                         writer.sound(at, bytes(p))
             finally:

@@ -20,7 +20,8 @@
     POST /api/cut/<id>/cancel
     GET  /api/state                 lights, sirens and what the cameras see
     POST /api/light                 {cameras: [id], on}
-    POST /api/show                  {hidden: [type]}  what nobody here wants to see: person, car, animal, visitor
+    POST /api/show                  {hidden: [type]}  what nobody here wants to see: person, car, animal, visitor. Or {indoor: [id]}, the cameras that
+                                    are indoors, or {where: outdoor|indoor|both}, whose events the page of all cameras shows
     POST /api/others                {cameras: [entity]}  which of Home Assistant's own cameras show here too
     POST /api/motion                {camera: entity, on}  does a movement there make a video?
     POST /api/watch                 {camera: entity, on}  somebody watches it (told every few seconds), or has stopped -> {filmed}
@@ -99,6 +100,7 @@ STATIC = ("view.js", "hls.light.min.js")
 LOOKING = "Looking for the cameras…"
 CLIENT = re.compile(r"[A-Za-z0-9_-]{1,64}")
 OTHER = re.compile(r"camera\.[a-z0-9_]{1,200}")
+WHERE = {"outdoor", "indoor", "both"}
 MOST_OTHERS = 24
 LONGEST_SNOOZE_S = 7 * 86400
 TALK_IDLE_S, TALK_MAX_S = 20.0, 600.0
@@ -197,7 +199,10 @@ class Server:
             return error(400, "bad_request", "That request makes no sense here")
 
     def _rev(self) -> str:
-        return hashlib.sha256(json.dumps([self.asks, self._can(), sorted(self.events.hidden), self.others.public(), self.alerts.public(), *self._cameras()]).encode()).hexdigest()[:10]
+        return hashlib.sha256(json.dumps([self.asks, self._can(), sorted(self.events.hidden), self._places(), self.others.public(), self.alerts.public(), *self._cameras()]).encode()).hexdigest()[:10]
+
+    def _places(self) -> dict:
+        return {k: self.others.settings[k] for k in ("indoor", "where")}
 
     def _can(self) -> dict:
         return {"track": self.timeline.on, "play": True, "events": self.events.works or bool(self.events.also or self.events.files)}
@@ -233,7 +238,7 @@ class Server:
         return web.json_response({
             "setup": await self.first.public(user_of(request)) if self.asks and all(c.channel is None for c in self.cameras) else None,
             "rev": self._rev(), "problem": self.problem, "recorder": self.recorder, "levels": self.timeline.levels(), "fine": list(self.timeline.levels()),
-            "can": self._can(), "hidden": sorted(self.events.hidden), **self.others.public(), **self.alerts.public(),
+            "can": self._can(), "hidden": sorted(self.events.hidden), **self._places(), **self.others.public(), **self.alerts.public(),
             "siren_script": self.siren_script, "clips": self.events.files is not None, "cameras": self._cameras(),
         }, headers=NO_STORE)  # fmt: skip
 
@@ -555,7 +560,16 @@ class Server:
         return web.json_response(await self.controls.state(), headers=NO_STORE)
 
     async def show(self, request: web.Request) -> web.Response:
-        await self.events.hide([str(t) for t in (await request.json())["hidden"]])
+        d = await request.json()
+        if new := {k: d[k] for k in ("indoor", "where") if k in d}:
+            known = {c.id for c in self.cameras} | {*self.others.settings["others"], *self.others.settings["indoor"]}
+            if not set(new.get("indoor", ())) <= known or new.get("where", "both") not in WHERE:
+                raise ValueError
+            if "indoor" in new:
+                new["indoor"] = sorted(set(new["indoor"]))
+            await self.others.settings.put(**new)
+        if "hidden" in d or not new:
+            await self.events.hide([str(t) for t in d["hidden"]])
         return await self.state(request)
 
     # ── cameras of Home Assistant's own ──

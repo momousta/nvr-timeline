@@ -21,6 +21,7 @@ import events as E  # noqa: E402
 from baichuan import BcError  # noqa: E402
 from events import Events, read_event  # noqa: E402
 from past import Keys  # noqa: E402
+from settings import Settings  # noqa: E402
 from rig import A_START, Rig, ms, name  # noqa: E402
 from sheets import DAY  # noqa: E402
 
@@ -171,6 +172,20 @@ def test_what_nobody_wants_to_see_gets_no_picture_until_it_is_wanted_again(tmp_p
             assert again.hidden == {"animal"}  # also after a restart
             assert (await rig.client.post("/api/show", json={"hidden": ["everything"]})).status == 400 and e.hidden == {"animal"}
             await rig.client.post("/api/show", json={"hidden": []})
+
+            # Which cameras are indoors, and whose events the page of all cameras shows: for everybody, and after a restart too.
+            page = lambda: rig.client.get("/timeline/cameras.json")  # noqa: E731
+            first = await (await page()).json()
+            assert (first["indoor"], first["where"]) == ([], "outdoor")
+            await rig.server.others.settings.put(others=["camera.porch"])  # one of Home Assistant's that nothing more is known of
+            for said in ({"indoor": ["camera.porch"]}, {"indoor": ["ch7", "ch7"]}, {"where": "both"}):
+                assert (await rig.client.post("/api/show", json=said)).status == 200
+            now = await (await page()).json()
+            assert (now["indoor"], now["where"], now["hidden"]) == (["ch7"], "both", []) and now["rev"] != first["rev"]
+            for wrong in ({"indoor": ["nobody"]}, {"indoor": [{}]}, {"where": "garden"}, {"where": ["both"]}, {"indoor": ["ch6"], "where": "garden"}, {}):
+                assert (await rig.client.post("/api/show", json=wrong)).status == 400
+            again = Settings(rig.server.others.settings._path)
+            assert (again["indoor"], again["where"]) == (["ch7"], "both")
             assert e._next(A + 600)[1] == "pet"
 
     asyncio.run(main())

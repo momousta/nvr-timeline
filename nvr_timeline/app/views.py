@@ -33,10 +33,10 @@ from PIL import Image, ImageDraw, ImageFont
 
 from discover import Camera
 from streams import Own, told
+from taps import OURS
 
 _LOGGER = logging.getLogger("nvr_timeline.views")
 FONT = os.environ.get("NT_FONT", "/usr/share/fonts/dejavu/DejaVuSansMono-Bold.ttf")
-OURS = "nvr-timeline"  # this add-on's readers in go2rtc's list
 GLANCES = {"keyframe", "mjpeg", "jpeg"}  # one still, for an alert: nobody is watching
 ASK_S = 1.0
 AWAKE_S, ASK_AWAKE_S = 30.0, 0.25  # that long after a view the camera answers within a second: then it is asked more often

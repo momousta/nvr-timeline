@@ -44,6 +44,9 @@ export class House {
     this.alone = false; // on the app's own page, not on a dashboard
     this._ours = []; // the recorder's, and those of the user's own go2rtc
     this.recorded = []; // the ones that show and have a past here
+    this.indoor = new Set(); // the ids of those that are indoors
+    this.where = "outdoor"; // whose events the page of all cameras shows: theirs ("indoor"), the others', or "both"
+    this.told = []; // which of `recorded` these are
     this._days = new Map(); // UTC day -> rev of the coverage loaded
     this._users = 0;
     this._wantDays = new Set();
@@ -123,6 +126,8 @@ export class House {
     this.alerts = d.alerts || {};
     this.snoozed = d.snoozed || {};
     this.ai = { id: d.ai || "", problem: d.ai_problem || "" };
+    this.indoor = new Set(d.indoor);
+    this.where = d.where || "outdoor";
     script.id = d.siren_script || "";
     quiet.clear();
     if (d.clips) for (const type of ["light", "motion"]) quiet.add(type);
@@ -130,6 +135,7 @@ export class House {
     this._ours = d.cameras.map((c) => ({ ...c, past: true, film: c.nvr === null && !c.records }));
     this._all = "";
     await this._join();
+    this.place();
     this.frames.setCameras([...d.cameras, ...Object.entries(this.kept).map(([id, { cells }]) => ({ id, cells }))], d.levels, d.fine);
   }
 
@@ -143,9 +149,21 @@ export class House {
     this._all = now;
     this.cameras = all.filter((c) => !c.hidden); // the grid's, and the swipes'
     this.recorded = this.cameras.filter((c) => c.past);
+    this.place();
     this.byId = new Map(all.map((c) => [c.id, c]));
     host.borrow(all.flatMap((c) => [c.light, c.siren, c.timer, ...Object.values(c.detect || {})]).filter(Boolean));
     return true;
+  }
+
+  /** There are indoor cameras here, and others. */
+  get mixed() {
+    return new Set(this.cameras.map((c) => this.indoor.has(c.id))).size > 1;
+  }
+
+  /** Whose events the page of all cameras shows. In its own view a camera always has them. */
+  place() {
+    const all = this.where === "both" || !this.mixed;
+    this.told = this.recorded.filter((c) => all || this.indoor.has(c.id) === (this.where === "indoor"));
   }
 
   /** A camera by its id, or by the name of its page on a dashboard: "front-right" is front_right. */

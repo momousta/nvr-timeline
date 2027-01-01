@@ -29,6 +29,7 @@ export class HcTrack extends LitElement {
     head: { attribute: false },
     house: { attribute: false },
     cameras: { attribute: false },
+    told: { attribute: false }, // whose events it shows; without it, those of all its cameras
     film: { type: String },
     locale: { attribute: false },
     pressed: { attribute: false },
@@ -426,7 +427,7 @@ export class HcTrack extends LitElement {
     const hits = [];
     const many = this.cameras.length > 1;
     const shown = [];
-    for (const cam of this.cameras) {
+    for (const cam of this.told || this.cameras) {
       const list = this.house.eventsBetween(cam.id, from - (this.film ? 3600e3 : 60e3), to + 60e3);
       for (const e of list) {
         const d = describe(e.kind);

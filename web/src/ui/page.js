@@ -179,7 +179,7 @@ export class HomeCameras extends LitElement {
         const cam = this.house.cameras[i]?.id;
         let is = this._under.get(cam);
         if (pad && cam && (is?.pad !== pad || t < is.from || t >= is.to)) this._under.set(cam, (is = { ...under(this.house, cam, t, pad, pressed), pad }));
-        const color = pad && cam ? is.color : "";
+        const color = pad && cam && this.house.told.some((c) => c.id === cam) ? is.color : "";
         if (el.is === color) return;
         el.is = color;
         if (color) el.style.color = color;
@@ -308,13 +308,13 @@ export class HomeCameras extends LitElement {
         </div>`)}</div>
       <div class="dock">
         ${whenLine(this, { playing: h.can.track ? this._playing : null, onPlay: () => this._toggle(), right })}
-        ${h.can.track ? html`<hc-track .head=${this.head} .house=${h} .cameras=${h.recorded} .locale=${hass.locale} .pressed=${pressed} @hc-event=${(e) => this.openEvent(e.detail.event)}></hc-track>` : nothing}
+        ${h.can.track ? html`<hc-track .head=${this.head} .house=${h} .cameras=${h.recorded} .told=${h.told} .locale=${hass.locale} .pressed=${pressed} @hc-event=${(e) => this.openEvent(e.detail.event)}></hc-track>` : nothing}
       </div>
       ${h.can.track ? html`<div class="below">
         ${this._filling()}
         ${left.row()}
-        ${chips(this, h.recorded)}
-        ${h.can.events ? eventList(this, h.recorded, { limit: this._limit, names: true }) : nothing}
+        ${chips(this, h.told)}
+        ${h.can.events ? eventList(this, h.told, { limit: this._limit, names: true }) : nothing}
         ${this._more ? html`<button class="pill" style="margin:14px auto 0;display:flex" @click=${() => (this._limit += PAGE * 2)}>Show more</button>` : nothing}
       </div>` : nothing}
       ${chooser(this)}

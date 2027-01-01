@@ -28,6 +28,9 @@ Port settings.
   below it. Tap one and its recording plays from its beginning. The coloured buttons show only that kind for the moment; the
   button after them switches a kind off for good, on every device (no pets? switch Animals off). It is the recorder's own
   list, the same detections as in the Reolink app; movement without a name is left out.
+- **Indoor cameras:** that same button (**What to show**) has a switch for each camera that is indoors. What it sees shows only in its own
+  view then. With **Outdoor**, **Indoor** or **Both**, at the top there, you choose whose events the page of all cameras shows. It is the
+  same for everybody, and the alerts on the phones stay as they are.
 - **Recordings:** inside a camera, stop at a moment of the past and the recorder's own recording plays from there. Double-tap
   the right or left of the picture for 10 seconds on or back.
 - **Download** keeps a part of the recording as one MP4: drag its two ends, watch just that part, then download it. At most an
